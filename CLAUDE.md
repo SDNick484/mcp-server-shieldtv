@@ -25,8 +25,8 @@ explain the reasoning behind non-obvious changes instead of only making them.
   (`doctor.py`), `simulate`, `call`
 - **Shared with the siblings; the source of truth is mcp-server-shared.** `src/shieldtv_mcp/remote.py`
   (Streamable HTTP behind Cloudflare Access), `logsafe.py` (log redaction), `tasks.py`, `ratelimit.py`,
-  `scripts/sync_shared.py`, and `tests/test_remote.py`, `test_logsafe.py`, `test_tasks.py`,
-  `test_ratelimit.py` (rendered with this package's name); mcp-server-shared's `shared.toml` is the
+  `feedback.py` (carried unregistered: no tool uses it), `scripts/sync_shared.py`, and `tests/test_remote.py`, `test_logsafe.py`, `test_tasks.py`,
+  `test_ratelimit.py`, `test_feedback.py` (rendered with this package's name); mcp-server-shared's `shared.toml` is the
   full list. Don't edit them here: change them in mcp-server-shared, then run
   `python scripts/sync_shared.py --update` here and commit the files together with `shared.lock`.
   CI's `shared-drift` job fails on any difference from the locked commit
