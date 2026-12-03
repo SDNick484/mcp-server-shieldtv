@@ -39,7 +39,7 @@ Issues = "https://github.com/SDNick484/mcp-server-shieldtv/issues"
 Changelog = "https://github.com/SDNick484/mcp-server-shieldtv/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "anyio>=4", "ruff>=0.6", "mypy>=1.11", "httpx2"]
+dev = ["pytest>=8", "anyio>=4", "ruff>=0.6", "mypy>=1.11", "httpx2", "pip-audit>=2.10"]  # the audit job
 
 [project.scripts]
 mcp-server-shieldtv = "shieldtv_mcp.cli:main"
