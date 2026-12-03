@@ -213,6 +213,25 @@ they're the service's own: `pair` runs as that user, and the server rewrites `co
 when the Shield moves. Every dependency has a musl wheel, so nothing compiles.
 `deploy/alpine/smoke-test.sh` runs the whole install in a `python:3.12-alpine` container
 against the simulator, and CI runs it on every push.
+
+### In a container (optional)
+
+`deploy/docker/Dockerfile` builds a non-root image (user 10001) with the pairing state (`cert.pem`, `key.pem`,
+`adbkey`, `config.json`) in the `/data` volume, which `SHIELDTV_CONFIG_DIR` points to:
+
+```sh
+docker build -f deploy/docker/Dockerfile -t mcp-server-shieldtv .
+docker run --rm -it --network host -v shieldtv-data:/data mcp-server-shieldtv pair    # once; the code shows on the TV
+docker run -d --name shieldtv --network host -v shieldtv-data:/data mcp-server-shieldtv
+```
+
+The container needs TCP 6466 and 6467 to the Shield (5555 for the optional ADB tools). mDNS discovery
+(`discover`, and `pair` without `--host`) only works with `--network host`; on a bridge network, pass
+`pair --host <shield ip>`. Keep the volume: it holds the client certificate and key, so losing it means pairing
+again, and anyone who can read it can control the Shield. The server listens on `127.0.0.1` unless you set
+`MCP_HTTP_BIND`; binding `0.0.0.0` to publish a port requires the Access settings from
+[HTTP and Cloudflare Access](#http-and-cloudflare-access). CI builds the image and checks that it runs as non-root
+and that `serve --http` answers `/healthz` (`deploy/docker/smoke-test.sh`).
 To point it at a particular Shield without editing `config.json`, pass the host as an
 environment variable: `claude mcp add shieldtv -e SHIELDTV_HOST=192.168.1.50 -- ...`.
 That Shield must already be paired with the same credentials (`pair --host <ip>` once per

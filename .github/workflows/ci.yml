@@ -50,6 +50,45 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: docker run --rm -v "$PWD:/src" -w /src python:3.12-alpine sh deploy/alpine/smoke-test.sh
 
+  # Known vulnerabilities in the runtime dependencies, checked against the advisory database (awesome-mcp-best-practices,
+  # "Secure MCP Server Dependencies"). The audited environment is a fresh venv with `pip install .` only, so the dev
+  # tools are not part of what is scanned. pip-audit comes from the dev extra (Dependabot bumps it) and runs from
+  # its own venv, scanning only the runtime venv with --path. The scan fails on any advisory, and nothing is
+  # ignored: an entry needs its advisory id and a reason here. The weekly schedule runs every job, so an advisory
+  # published against an unchanged tree fails on the next Monday.
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install the runtime dependencies in a fresh venv
+        run: |
+          python -m venv "$RUNNER_TEMP/runtime"
+          "$RUNNER_TEMP/runtime/bin/pip" install .
+          echo "RUNTIME_SITE=$("$RUNNER_TEMP/runtime/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" >>"$GITHUB_ENV"
+      - name: Install pip-audit in its own venv
+        run: |
+          python -m venv "$RUNNER_TEMP/audit"
+          "$RUNNER_TEMP/audit/bin/pip" install ".[dev]"
+      - name: Scan the runtime dependencies
+        run: |
+          "$RUNNER_TEMP/audit/bin/pip-audit" --path "$RUNTIME_SITE" --progress-spinner off
+
+  # The optional container (deploy/docker/Dockerfile): it builds, runs as a non-root user, reports this
+  # version, and `serve --http` answers /healthz inside the container.
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: docker build -f deploy/docker/Dockerfile -t mcp-server-shieldtv .
+      - run: |
+          version=$(python3 -c 'import re, pathlib; print(re.search(r"__version__ = \"(.+)\"", pathlib.Path("src/shieldtv_mcp/__init__.py").read_text())[1])')
+          sh deploy/docker/smoke-test.sh mcp-server-shieldtv 8712 "$version"
+
   # The job itself lives in mcp-server-shared (.github/workflows/shared-drift.yml): it runs this
   # repo's own scripts/sync_shared.py, so the check is the one this repo's lock pins.
   shared-drift:

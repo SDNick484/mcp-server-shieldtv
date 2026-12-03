@@ -7,5 +7,10 @@ services:
     container_name: mcp-server-shieldtv
     network_mode: host
     restart: unless-stopped
+    volumes:
+      - shieldtv-data:/data   # pairing: cert.pem, key.pem, adbkey, config.json
     environment:
-      - SHIELDTV_HTTP_PORT=8712
+      - MCP_HTTP_PORT=8712
+
+volumes:
+  shieldtv-data:
