@@ -34,6 +34,13 @@ explain the reasoning behind non-obvious changes instead of only making them.
 - `src/shieldtv_mcp/sim/fake_shield.py`: a simulated Shield on the wire (TLS, pairing and the
   remote session), with `Faults`; the real library runs against it
 - `deploy/alpine/`: OpenRC service, install script, and the container smoke test CI runs
+- `deploy/app.toml`, `deploy/release/`: continuous deployment through ha-deploy's release mode (its
+  `docs/contract.md` is the format). `build.sh` builds one release unprivileged into `$HADEPLOY_OUT`
+  (a `--copies` venv and `run.sh`); `rehearse.sh` (the CI `release` job) runs a real adopt, deploy, and
+  rollback. The init script uses `/opt/mcp-server-shieldtv/current` when it exists. A release is built in
+  one place and run from another, so nothing may start the server through `venv/bin/mcp-server-shieldtv`:
+  use `python -m shieldtv_mcp`. The pairing directory is a `data_dirs` entry: ha-deploy snapshots and
+  restores it around every deploy.
 - `docs/ADB_TOOLS.md`: review of the ADB tools and proposed read-only ones (design only)
 - `tests/`: `conftest.py` (`FakeRemote`, which mirrors the library's real data shapes, and the
   simulated-Shield fixtures `home`, `shield`, `paired`), `test_wire` (library vs simulator),

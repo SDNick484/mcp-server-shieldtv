@@ -1,0 +1,31 @@
+# What ha-deploy's release mode needs to deploy this repo on every green merge to main
+# (https://github.com/SDNick484/ha-deploy, docs/contract.md). Nothing here is host specific: the
+# health URL and the pins this file must stay inside are in the deploy host's own registry.
+# deploy/release/rehearse.sh (the CI `release` job) runs a real adopt, deploy, and rollback with it.
+schema = 1
+service_user = "mcp-shieldtv"
+services = ["mcp-server-shieldtv"]
+# python3 and py3-pip build and run the venv. Every compiled dependency ships a musl wheel, so no
+# compiler is needed.
+apk_packages = ["python3", "py3-pip"]
+# The service user's own directory (SHIELDTV_CONFIG_DIR): the pairing credentials (cert.pem,
+# key.pem, adbkey) and config.json. The server needs them to reach the Shield, and losing them
+# means pairing again on the TV. A few small files, so it is snapshotted whole.
+data_dirs = ["/var/lib/mcp-server-shieldtv"]
+build = ["sh", "deploy/release/build.sh"]
+health_timeout_s = 60
+# Changes to these alone don't change what runs, so they don't need a deploy.
+ignore_paths = [
+    ".dockerignore",
+    ".github",
+    "CHANGELOG.md",
+    "CONTRIBUTING.md",
+    "HARDWARE_VALIDATION.md",
+    "README.md",
+    "deploy/docker",
+    "docs",
+    "tests",
+]
+
+[init_scripts]
+mcp-server-shieldtv = "deploy/alpine/mcp-server-shieldtv.initd"

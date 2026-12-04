@@ -4,6 +4,7 @@
 
 ### Added
 
+- Continuous deployment with [ha-deploy](https://github.com/SDNick484/ha-deploy)'s release mode: `deploy/app.toml` (the manifest), `deploy/release/build.sh` (an unprivileged build of one release), and a CI `release` job (`deploy/release/rehearse.sh`) that runs a real adopt, deploy, and rollback in an Alpine container. `python -m shieldtv_mcp` now runs the command line.
 - CI `audit` job: pip-audit scans the runtime dependencies for known vulnerabilities on every push, PR, and weekly run.
 - `deploy/docker/`: the container now runs as a non-root user with the pairing files in a `/data` volume and `serve --http` as the default command, plus `.dockerignore` and a CI `docker` job that builds it and checks it serves (`smoke-test.sh`).
 - `GET /shieldtv/mcp/healthz`, the health check under the MCP path (the only one a tunnel routing `/shieldtv/mcp` reaches), and both health routes report the installed `commit` and `repo` from `/opt/mcp-server-shieldtv/COMMIT`, which `deploy/alpine/install.sh` now writes (pinning the default source to `main`'s current commit first). `remote.py` and the new `deploy/alpine/commit.sh` synced from mcp-server-shared a48209b; the install needs `git`.
@@ -12,6 +13,7 @@
 
 ### Changed
 
+- The Alpine service starts the server with `python -m shieldtv_mcp` from the venv beside `run.sh`, and uses `/opt/mcp-server-shieldtv/current` when it exists (release mode). A plain `install.sh` install behaves as before.
 - **Behavior change:** a Cloudflare Access service token now gets 403 unless its client ID is in `MCP_ALLOWED_SERVICE_TOKENS`, and an admitted token gets only the tiers in `MCP_AUTOMATION_TIERS` (default `read,power-off`). People's logins are unaffected, except that `shield_reboot` now asks first.
 
 - `shield_send_key` caps `VOLUME_UP` at 20 presses in any 5 minutes, counted across calls. The key reaches the TV or receiver over HDMI-CEC, which can't report the level, so the receiver's and TV's own `max_volume` never saw these presses. Over the limit, the call is refused whole and points to the receiver's or TV's own volume tool. Volume down and mute are never limited. `"volume_up_limit"` in `config.json` or `SHIELDTV_VOLUME_UP_LIMIT` lowers the cap (1-20). Uses the shared `WindowLimit` (shared `ratelimit.py` synced).

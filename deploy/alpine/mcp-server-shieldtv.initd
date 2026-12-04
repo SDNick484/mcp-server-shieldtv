@@ -10,8 +10,15 @@ description="MCP server for an NVIDIA Shield TV, over Streamable HTTP"
 
 # supervise-daemon restarts the server if it exits (respawn_* below).
 supervisor="supervise-daemon"
-# run.sh loads /etc/mcp-server-shieldtv/env, then execs `mcp-server-shieldtv serve --http`.
-command="/opt/mcp-server-shieldtv/run.sh"
+# run.sh loads /etc/mcp-server-shieldtv/env, then execs `python -m shieldtv_mcp serve --http`.
+# Under ha-deploy's release mode (deploy/app.toml) the code is the release that
+# /opt/mcp-server-shieldtv/current points at; after a plain install.sh it is in
+# /opt/mcp-server-shieldtv itself.
+if [ -x /opt/mcp-server-shieldtv/current/run.sh ]; then
+	command="/opt/mcp-server-shieldtv/current/run.sh"
+else
+	command="/opt/mcp-server-shieldtv/run.sh"
+fi
 command_user="mcp-shieldtv:mcp-shieldtv"
 directory="/var/lib/mcp-server-shieldtv"
 output_log="/var/log/mcp-server-shieldtv/server.log"
