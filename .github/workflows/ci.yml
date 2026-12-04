@@ -50,6 +50,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: docker run --rm -v "$PWD:/src" -w /src python:3.12-alpine sh deploy/alpine/smoke-test.sh
 
+  # Continuous deployment (deploy/app.toml): a real ha-deploy adopts this commit over a plain install,
+  # deploys a second commit, and rolls back one that cannot start, in a container of the deploy host's
+  # Alpine release: deploy/release/rehearse.sh. The deployer only deploys commits whose checks passed,
+  # so this job is what keeps a broken build script or init script off the host.
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: docker run --rm -v "$PWD:/src:ro" alpine:3.24 sh /src/deploy/release/rehearse.sh
+
   # Known vulnerabilities in the runtime dependencies, checked against the advisory database (awesome-mcp-best-practices,
   # "Secure MCP Server Dependencies"). The audited environment is a fresh venv with `pip install .` only, so the dev
   # tools are not part of what is scanned. pip-audit comes from the dev extra (Dependabot bumps it) and runs from
