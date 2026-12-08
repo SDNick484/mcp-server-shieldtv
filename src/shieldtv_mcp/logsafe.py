@@ -11,7 +11,7 @@ final text, tracebacks included:
     192.0.2.60                     -> x.x.x.60      (last octet kept, to tell devices apart)
     2001:db8::1, fe80::1ff:fe00:1    -> x:x::1        (IPv6: last group kept, likewise)
     AA:BB:CC:DD:EE:FF                -> xx:xx:xx:xx:EE:FF
-    AABBCCDDEEFF, 0009b0f76cfd       -> xxxxxxxxEEFF, xxxxxxxx6cfd  (bare hex, as in MQTT topics)
+    AABBCCDDEEFF, 00005e0053af       -> xxxxxxxxEEFF, xxxxxxxx53af  (bare hex, as in MQTT topics)
     user@example.com                 -> u***@example.com  (domain kept: it says which IdP)
     mqtt://user:secret@host          -> mqtt://user:***@host
     http://host/x?token=abc&key=def  -> http://host/x?token=***&key=***
