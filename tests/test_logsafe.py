@@ -42,14 +42,14 @@ def custom_patterns(monkeypatch):
 
 def test_addresses_and_macs():
     assert redact("eISCP -> 192.0.2.147 PWR01") == "eISCP -> x.x.x.147 PWR01"
-    assert redact("mac 00:09:B0:F7:6C:FD / 0009B0F76CFD") == "mac xx:xx:xx:xx:6C:FD / xxxxxxxx6CFD"
+    assert redact("mac 00:00:5E:00:53:AF / 00005E0053AF") == "mac xx:xx:xx:xx:53:AF / xxxxxxxx53AF"
     assert redact("simulator at 127.0.0.1:60128") == "simulator at 127.0.0.1:60128"  # loopback kept
     assert redact("bound to 0.0.0.0:8000") == "bound to 0.0.0.0:8000"  # unspecified kept
 
 
 def test_lowercase_bare_macs():
-    assert redact("topic sofabaton/0009b0f76cfd/up") == "topic sofabaton/xxxxxxxx6cfd/up"
-    assert redact("id 0009b0F76cFd") == "id xxxxxxxx6cFd"  # mixed case: the kept four keep theirs
+    assert redact("topic sofabaton/00005e0053af/up") == "topic sofabaton/xxxxxxxx53af/up"
+    assert redact("id 00005e0053aF") == "id xxxxxxxx53aF"  # mixed case: the kept four keep theirs
     # Twelve hex digits inside a longer token (a git SHA, a UUID part) are left alone.
     assert redact("commit 16809a6f0a1b2c3d4e5f") == "commit 16809a6f0a1b2c3d4e5f"
     assert redact("uuid c5c5c5c5-0000-4000-8000-000000000025") == "uuid c5c5c5c5-0000-4000-8000-000000000025"
@@ -90,16 +90,16 @@ def test_ipv6_leaves_loopback_unspecified_and_look_alikes(line):
 
 def test_ipv6_and_macs_dont_clobber_each_other():
     # A six-pair MAC isn't an IPv6 address (no "::", too few groups): the MAC rule still has it.
-    assert redact("mac 00:09:B0:F7:6C:FD") == "mac xx:xx:xx:xx:6C:FD"
-    assert redact("mac 00:09:b0:f7:6c:fd.") == "mac xx:xx:xx:xx:6c:fd."
-    assert redact("mac 00-09-B0-F7-6C-FD") == "mac xx:xx:xx:xx:6C-FD"
+    assert redact("mac 00:00:5E:00:53:AF") == "mac xx:xx:xx:xx:53:AF"
+    assert redact("mac 00:00:5e:00:53:af.") == "mac xx:xx:xx:xx:53:af."
+    assert redact("mac 00-00-5E-00-53-AF") == "mac xx:xx:xx:xx:53-AF"
     # Eight two-digit groups are an address, redacted whole, not a MAC with its tail masked.
     assert redact("addr fe80:0:0:0:aa:bb:cc:dd") == "addr x:x::dd"
     assert redact("addr 20:01:0d:b8:00:00:00:01") == "addr x:x::01"
     # And one kept as loopback isn't then picked apart by the MAC rule.
     assert redact("lo 00:00:00:00:00:00:00:01") == "lo 00:00:00:00:00:00:00:01"
-    both = "mac 00:09:B0:F7:6C:FD on 2001:db8::6cfd"
-    assert redact(both) == "mac xx:xx:xx:xx:6C:FD on x:x::6cfd"
+    both = "mac 00:00:5E:00:53:AF on 2001:db8::53af"
+    assert redact(both) == "mac xx:xx:xx:xx:53:AF on x:x::53af"
 
 
 def test_ipv4_at_the_end_of_a_sentence():
