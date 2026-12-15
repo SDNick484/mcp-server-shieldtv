@@ -425,6 +425,95 @@ def test_formatter_without_address_redaction_still_hides_secrets():
     assert RedactingFormatter("%(message)s").format(record) == "Denied [jwt redacted] from x.x.x.9"
 
 
+def test_formatter_caps_a_runaway_message_before_redacting():
+    line = "a" * 100_000 + f" {JWT} at 192.0.2.147"
+    record = logging.LogRecord("x", logging.WARNING, __file__, 1, "%s", (line,), None)
+    out = RedactingFormatter("%(message)s").format(record)
+    assert len(out) < logsafe.MAX_LOG_CHARS + 100
+    assert out.endswith(f"...[truncated {len(line) - logsafe.MAX_LOG_CHARS} chars]")
+
+
+def test_formatter_cap_leaves_normal_lines_alone_and_redacts_the_kept_part():
+    # A secret wholly inside the kept part is still redacted; the cap is applied first.
+    head = "a" * (logsafe.MAX_LOG_CHARS - len(JWT) - 2)
+    line = f"{head} {JWT} {'b' * 500}"
+    out = RedactingFormatter("%(message)s").format(logging.LogRecord("x", 30, __file__, 1, line, (), None))
+    assert JWT not in out and "[jwt redacted]" in out and "truncated" in out
+    short = logging.LogRecord("x", 30, __file__, 1, "ok %s", ("192.0.2.1",), None)
+    assert RedactingFormatter("%(message)s").format(short) == "ok x.x.x.1"
+
+
+def _format_capped(line: str) -> str:
+    record = logging.LogRecord("x", logging.WARNING, __file__, 1, "%s", (line,), None)
+    return RedactingFormatter("%(message)s").format(record)
+
+
+def test_a_pem_key_cut_before_its_end_line_is_redacted():
+    body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC"
+    line = "a" * 100 + "-----BEGIN PRIVATE KEY-----\n" + body * 400 + "\n-----END PRIVATE KEY-----\n" + "tail" * 100
+    cut = 100 + len("-----BEGIN PRIVATE KEY-----\n") + 200  # inside the key body
+    assert cut < logsafe.MAX_LOG_CHARS
+    out = logsafe._redact_cuts(logsafe._cap(line, cut))
+    assert body not in out and "BEGIN" not in out
+    assert out == "a" * 100 + "[pem redacted]...[truncated " + str(len(line) - cut) + " chars]"
+
+
+def test_the_formatters_own_cut_redacts_an_unfinished_pem():
+    body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC"
+    line = "key: -----BEGIN PRIVATE KEY-----\n" + body * 400 + "\n-----END PRIVATE KEY-----"
+    out = _format_capped(line)
+    assert body not in out and out.startswith("key: [pem redacted]...[truncated ")
+
+
+def test_a_complete_pem_before_the_cut_and_one_cut_short_both_go():
+    body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC"
+    key = f"-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----"
+    out = _format_capped(f"{key} {'x' * 8000} -----BEGIN PRIVATE KEY-----\n{body * 40}")
+    assert body not in out and out.count("[pem redacted]") == 2
+
+
+@pytest.mark.parametrize(
+    "unfinished",
+    [
+        '{"password": "hunter2hunter2',  # JSON value, closing quote cut
+        "{'api_key': 'abcdef0123456789",
+        "mqtt://user:hunter2hunter2",  # URL password, "@" cut
+        "?access_token=abcdef0123456789",  # needs nothing after the value
+        "Authorization: Basic dXNlcjpwYXNzd29yZA",
+        "MQTT_PASSWORD=hunter2hunter2",
+        "cf-access-client-secret: 0123456789abcdef",
+        "CF_Authorization=abcdef0123456789",
+    ],
+)
+def test_a_value_cut_part_way_is_still_redacted(unfinished):
+    out = _format_capped("x" * (logsafe.MAX_LOG_CHARS - len(unfinished) - 1) + "\n" + unfinished + " more text after")
+    assert "hunter2" not in out and "abcdef0123" not in out and "dXNlcjpw" not in out and "0123456789abcdef" not in out
+
+
+def test_a_value_cut_by_a_caller_is_redacted_mid_line():
+    # remote.py cuts a client's path and writes the marker; the line goes on after it.
+    marker = "...[truncated 900 chars]"
+    for unfinished in [
+        '{"password": "hunter2hunter2',
+        "mqtt://user:hunter2hunter2",
+        "-----BEGIN PRIVATE KEY-----\nMIIEvQ",
+    ]:
+        out = _format_capped(f"Denied POST /{unfinished}{marker} from 192.0.2.9: invalid")
+        assert "hunter2" not in out and "MIIEvQ" not in out
+        assert out.endswith(f"{marker} from x.x.x.9: invalid")
+
+
+def test_text_without_a_cut_marker_is_unchanged_by_the_cut_rules():
+    assert logsafe._redact_cuts("-----BEGIN PRIVATE KEY-----\nabc") == "-----BEGIN PRIVATE KEY-----\nabc"
+    assert logsafe._redact_cuts('{"password": "abc') == '{"password": "abc'
+
+
+def test_cut_handling_is_linear():
+    start = time.perf_counter()
+    _format_capped("-----BEGIN A-----" * 2000 + '"password": "' * 2000 + "a://a:" * 2000)
+    assert time.perf_counter() - start < 2
+
+
 def test_tracebacks_are_redacted_too():
     try:
         raise ConnectionError(f"connect to 192.0.2.147 failed, token {JWT}")
@@ -434,6 +523,44 @@ def test_tracebacks_are_redacted_too():
         record = logging.LogRecord("x", logging.ERROR, __file__, 1, "boom", (), sys.exc_info())
     out = RedactingFormatter("%(message)s").format(record)
     assert "192.0.2.147" not in out and JWT not in out and "x.x.x.147" in out
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        (f"x-{JWT} ok", "x-[jwt redacted] ok"),  # right after a "-", inside a longer base64url run
+        (f"eyJ-{JWT} ok", "[jwt redacted] ok"),  # the run's first "eyJ" starts it
+        (f"eyJ-eyJ-eyJ {JWT}", "eyJ-eyJ-eyJ [jwt redacted]"),  # a run that isn't one, then one that is
+        ("cfg_mqtt://user:hunter2@192.0.2.2", "cfg_mqtt://user:***@192.0.2.2"),  # the scheme is the whole word
+        ("git+ssh://user:hunter2@192.0.2.2/r", "git+ssh://user:***@192.0.2.2/r"),
+    ],
+)
+def test_secrets_inside_longer_runs(line, expected):
+    assert redact_secrets(line) == expected
+
+
+def test_pem_blocks_end_at_the_next_end_line():
+    cert = "-----BEGIN CERTIFICATE-----\nMIIBCgKCAQEA\n-----END CERTIFICATE-----"
+    assert redact_secrets(f"chain:\n{cert}\n{cert}\nok") == "chain:\n[pem redacted]\n[pem redacted]\nok"
+    # A BEGIN line with no END line after it is left alone.
+    assert redact_secrets(f"{cert} -----BEGIN X-----tail") == "[pem redacted] -----BEGIN X-----tail"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "a" * 50_000,  # every position of a run of letters could start a URL scheme
+        "a" * 25_000 + "://" + "b" * 25_000,  # ... and each would read the whole host
+        "eyJ-" * 12_500,  # every "eyJ" could start a JWT that runs to the end of the run
+        "-----BEGIN A" * 4_000,  # every BEGIN line could look for an END line to the end of the text
+    ],
+)
+def test_redaction_is_linear_in_the_line_length(line, custom_patterns):
+    # A client decides how long some logged lines are (a request path, a JWT's kid), and the
+    # formatter runs in the event loop, so no rule may do work in the square of a line's length.
+    start = time.perf_counter()
+    assert redact(line) == line
+    assert time.perf_counter() - start < 1.0
 
 
 def test_mask_ip():

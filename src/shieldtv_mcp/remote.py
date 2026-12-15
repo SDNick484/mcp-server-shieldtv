@@ -122,6 +122,24 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 log = logging.getLogger(__name__)
 
+# Most of a client-controlled value (request path, JWT error text) a denial log line may carry.
+LOG_VALUE_LIMIT = 256
+
+
+def _clip(value: object, limit: int = LOG_VALUE_LIMIT) -> str:
+    """``value`` as text, cut to ``limit`` characters with a marker saying how much went.
+
+    For anything a client chose that goes into a log line. Cut here, before the logging
+    formatter redacts the line, so no redaction rule ever sees more than ``limit`` characters
+    of it. (logsafe.py has its own cap for whole lines and recognises this marker, so it can
+    redact a secret the cut left unfinished; the modules can't import each other.)
+    """
+    text = str(value)
+    if len(text) <= limit:
+        return text
+    return f"{text[:limit]}...[truncated {len(text) - limit} chars]"
+
+
 ACCESS_HEADER = "cf-access-jwt-assertion"
 HEALTH_PATH = "/healthz"
 # The commit the installed code comes from, for the health body. install.sh writes $PREFIX/COMMIT
@@ -931,8 +949,8 @@ class AccessMiddleware:
                 log.warning(
                     "Denied %s %s from %s: forwarded by a proxy (%s), and without Cloudflare Access this server only "
                     "serves requests from this machine. Set CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD.",
-                    scope.get("method"),
-                    scope["path"],
+                    _clip(scope.get("method")),
+                    _clip(scope["path"]),
                     client[0],
                     ", ".join(forwarded),
                 )
@@ -971,7 +989,9 @@ class AccessMiddleware:
                 caller = self.verifier.caller(claims, self.automation_tiers)
             except AccessDenied as exc:
                 client = scope.get("client") or ("?", 0)
-                log.warning("Denied %s %s from %s: %s", scope.get("method"), scope["path"], client[0], exc)
+                log.warning(
+                    "Denied %s %s from %s: %s", _clip(scope.get("method")), _clip(scope["path"]), client[0], _clip(exc)
+                )
                 await _plain(send, 403, {"error": "forbidden"})
                 return
             log.debug("Access OK for %s caller %s", caller.kind, caller.shown)
