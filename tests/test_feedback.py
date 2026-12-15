@@ -186,6 +186,18 @@ def test_a_failing_scrub_writes_nothing(tmp_path: Path):
     assert not store.path.exists()
 
 
+def test_a_failing_scrub_logs_its_type_not_its_message(tmp_path: Path, caplog: pytest.LogCaptureFixture):
+    # A scrub's error can quote the text it was given: the caller's report, which is never logged.
+    def broken(text: str) -> str:
+        raise ValueError(f"can't scrub {text!r}")
+
+    store = FeedbackStore(tmp_path / "feedback.jsonl", scrub=broken, clock=Clock())
+    with caplog.at_level(logging.WARNING):
+        assert rec(store, "needle one")["status"] == "error"
+    (warning,) = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert "needle" not in warning.getMessage() and "ValueError" in warning.getMessage()
+
+
 def test_a_scrub_returning_a_non_string_writes_nothing(tmp_path: Path):
     store = FeedbackStore(tmp_path / "feedback.jsonl", scrub=lambda text: None, clock=Clock())  # type: ignore[arg-type,return-value]
     out = rec(store)

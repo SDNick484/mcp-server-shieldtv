@@ -94,21 +94,30 @@ _QUERY_SECRET = re.compile(rf"(?i)([?&](?:{_SECRET_NAMES}|key|code)=)[^&#\s\"'<>
 _JSON_SECRET = re.compile(rf"""(?i)(["'](?:{_SECRET_NAMES})["']\s*:\s*["'])[^"']+(["'])""")
 # A header line or "Name: value" pair outside JSON ("CF-Access-Client-Secret: 0123..."). The value
 # runs to the end of the line or the next comma/semicolon, so a header dump redacts one value each.
-_HEADER_SECRET = re.compile(rf"(?im)^(\s*(?:{_SECRET_NAMES})\s*:\s*)[^\s,;][^,;\n]*")
+# The whole match stays on one line: its whitespace is anything but "\n" ([^\S\n]), so from each line
+# start it reads that line only. With \s it ran on across every newline after each line start, which
+# is quadratic in a run of newlines.
+_HEADER_SECRET = re.compile(rf"(?im)^([^\S\n]*+(?:{_SECRET_NAMES})[^\S\n]*+:[^\S\n]*+)[^\s,;][^,;\n]*")
 # Shell/.env style, as a sibling might log its environment at debug: MQTT_PASSWORD=..., CF_ACCESS_AUD stays.
 _ENV_SECRET = re.compile(r"(?m)(\b[A-Z][A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_KEY|PSK)=)(?!\s|$)[^\s]+")
 # Cloudflare Access's session cookie, in Cookie: and Set-Cookie: lines and in cookie-jar reprs.
 _CF_COOKIE = re.compile(r"(?i)(\bCF_Authorization=)[^;\s\"']+")
 # A JWT is three base64url parts; its header always starts with {" -> "eyJ".
 _JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*")
+# Where _JWT could start, and the rest of that run of base64url characters (see _redact_jwts).
+_JWT_START = re.compile(r"\beyJ[A-Za-z0-9_-]*")
 # Any Authorization scheme, not just Bearer: Basic carries base64(user:password), Token/Digest/ApiKey
 # carry the credential outright. Only after "Authorization:" (or a dict key) for the generic schemes,
 # so the word "basic" in prose is left alone; a bare "Bearer <token>" is still caught anywhere.
 _BEARER = re.compile(r"(?i)(\bbearer\s+)[A-Za-z0-9._~+/=-]{8,}")
+# The whitespace around the optional quote is possessive (*+): as two plain \s* it could split one
+# run of whitespace between them every possible way, quadratic in the length of the run.
 _AUTHORIZATION = re.compile(
-    r"""(?i)(\b(?:proxy-)?authorization["']?\s*[:=]\s*["']?\s*(?:basic|digest|token|apikey|api-key|negotiate|ntlm|hoba|mutual|dpop|scram-sha-\d+)\s+)[^\s"',;]+"""
+    r"""(?i)(\b(?:proxy-)?authorization["']?\s*[:=]\s*+["']?\s*+(?:basic|digest|token|apikey|api-key|negotiate|ntlm|hoba|mutual|dpop|scram-sha-\d+)\s+)[^\s"',;]+"""
 )
-_PEM = re.compile(r"-----BEGIN [A-Z0-9 ]+-----.*?-----END [A-Z0-9 ]+-----", re.S)
+# A key or certificate runs from a BEGIN line to the next END line (see _redact_pem).
+_PEM_BEGIN = re.compile(r"-----BEGIN [A-Z0-9 ]+-----")
+_PEM_END = re.compile(r"-----END [A-Z0-9 ]+-----")
 
 _Replacement = str | Callable[[re.Match[str]], str]
 _CUSTOM_PATTERNS: list[tuple[re.Pattern[str], _Replacement]] = []
@@ -131,6 +140,13 @@ def register_custom_pattern(
     redaction off. They run after the built-in rules, in the order registered,
     and see text those already redacted. Registering the same rule twice is a
     no-op, so a module re-imported in tests doesn't apply it twice.
+
+    Where a log line is cut (``MAX_LOG_CHARS``, or a caller's ``...[truncated N
+    chars]``), the partial token in front of the cut is dropped, back to the last
+    whitespace, quote, bracket or ``/ ? & = , ; | \\ *``. A value that contains one of
+    those can still leave the part before it: an exact password ``pa/ss`` cut after
+    ``pa/s`` keeps ``pa/``. So prefer a pattern that matches any length of the
+    value after a fixed prefix, such as ``token=\\S+``: a partial value still matches.
     """
     compiled = re.compile(pattern) if isinstance(pattern, str) else pattern
     rule = (compiled, replacement)
@@ -258,10 +274,47 @@ def _ipv6(m: re.Match[str]) -> str:
     return "x:x::" + (text.rsplit(":", 1)[1] or "0")
 
 
+def _redact_pem(text: str) -> str:
+    """Replace each BEGIN line, up to and including the next END line, with [pem redacted].
+
+    One regex with a lazy ".*?" between the two would, for a BEGIN line with no END line after it,
+    scan to the end of the text and then do it again from every later BEGIN line: quadratic in a
+    request path such as "-----BEGIN A-----BEGIN A-----...". No later BEGIN line can find an END
+    line either, so this stops at the first that doesn't.
+    """
+    parts: list[str] = []
+    done = 0
+    while (begin := _PEM_BEGIN.search(text, done)) and (end := _PEM_END.search(text, begin.end())):
+        parts += [text[done : begin.start()], "[pem redacted]"]
+        done = end.end()
+    parts.append(text[done:])
+    return "".join(parts)
+
+
+def _redact_jwts(text: str) -> str:
+    """Replace each match of _JWT with [jwt redacted], as _JWT.sub would, in linear time.
+
+    _JWT.sub alone would try every "eyJ" of a long base64url run such as "eyJ-eyJ-eyJ-..." (a
+    request path, a JWT's kid), each time to the end of the run: quadratic. When the first "eyJ"
+    in a run doesn't start a JWT, no later one in that run can (its first part ends at the same
+    place, only shorter), so the search skips to the end of the run.
+    """
+    parts: list[str] = []
+    done = pos = 0
+    while start := _JWT_START.search(text, pos):
+        if token := _JWT.match(text, start.start()):
+            parts += [text[done : token.start()], "[jwt redacted]"]
+            done = pos = token.end()
+        else:
+            pos = start.end()
+    parts.append(text[done:])
+    return "".join(parts)
+
+
 def redact_secrets(text: str) -> str:
     """Credentials only: always applied, even when addresses are shown."""
-    text = _PEM.sub("[pem redacted]", text)
-    text = _JWT.sub("[jwt redacted]", text)
+    text = _redact_pem(text)
+    text = _redact_jwts(text)
     text = _BEARER.sub(r"\1[redacted]", text)
     text = _AUTHORIZATION.sub(r"\1[redacted]", text)
     text = _CF_COOKIE.sub(r"\1[redacted]", text)
@@ -287,13 +340,79 @@ def redact(text: str) -> str:
     return _BARE_MAC.sub(lambda m: "xxxxxxxx" + m.group(2), text)
 
 
+# The most a single formatted log entry may be before redaction. A backstop: callers should
+# cut client-controlled values themselves, so this only bites on a runaway message.
+MAX_LOG_CHARS = 8192
+# What a cut leaves behind. remote.py's _clip writes the same marker (the modules can't share code),
+# so a value cut there is recognised below as well.
+_CUT_MARKER = re.compile(r"\.\.\.\[truncated (\d+) chars\]")
+# The rules above mostly match a value of one or more characters, so a value cut part-way is still
+# redacted. These need something after the value that a cut removes: the closing quote of a JSON
+# value, the "@" after a URL password. At a cut they match to the end of what was kept instead.
+_JSON_SECRET_CUT = re.compile(rf"""(?i)(["'](?:{_SECRET_NAMES})["']\s*:\s*["'])[^"']*\Z""")
+_URL_PASSWORD_CUT = re.compile(r"(?<!\w)(\w++://[^/\s:@?#]+):[^@/\s?#]+\Z")
+# A bearer token needs 8 characters for _BEARER, and may hold "/" and "=", where the partial token
+# below ends: at a cut, any length of it goes.
+_BEARER_CUT = re.compile(r"(?i)(\bbearer\s+)[A-Za-z0-9._~+/=-]+\Z")
+# The characters a cut may end what it keeps on (see _redact_before_cut): whitespace, quotes,
+# brackets, "*", "|", "\", and URL and list punctuation. None of them can occur inside a value a
+# built-in rule hides only whole (an IPv4 or IPv6 address, a MAC, an e-mail address, a JWT), so a
+# cut inside one of those drops all of it. "*" ends the "***" the rules above leave, so a value
+# they already hid is not dropped as well. Matched on the reversed text: the partial token is the
+# reversed text's first run of other characters, found without a search from every position.
+_PARTIAL_TOKEN_REVERSED = re.compile(r"""[^\s"'`/?&=,;|\\*()\[\]{}<>]*""")
+
+
+def _cap(text: str, limit: int = MAX_LOG_CHARS) -> str:
+    if len(text) <= limit:
+        return text
+    return f"{text[:limit]}...[truncated {len(text) - limit} chars]"
+
+
+def _redact_before_cut(kept: str) -> tuple[str, int]:
+    """Redact the unfinished constructs at the end of ``kept``, text a cut stopped short, and drop
+    the partial token they leave; returns the text and how many characters were dropped.
+
+    A key whose END line was cut off would otherwise stay in the clear: _redact_pem needs both
+    lines. Then a value whose closing quote or "@" was cut off, and a bearer token of any length.
+    Last, the characters after the last delimiter (_PARTIAL_TOKEN_REVERSED) go: what is left of a
+    value that a rule only hides whole (an address, a sibling's custom pattern) can't be told
+    apart from text that is fine to show, so it is dropped rather than guessed at. There is no
+    bound on how far back that goes: a runaway line with no delimiter near its end loses that part.
+    """
+    kept = _redact_pem(kept)
+    if begin := _PEM_BEGIN.search(kept):
+        kept = kept[: begin.start()] + "[pem redacted]"
+    kept = _JSON_SECRET_CUT.sub(r"\1***", kept)
+    kept = _URL_PASSWORD_CUT.sub(r"\1:***", kept)
+    kept = _BEARER_CUT.sub(r"\1[redacted]", kept)
+    partial = _PARTIAL_TOKEN_REVERSED.match(kept[::-1])
+    dropped = partial.end() if partial else 0
+    return kept[: len(kept) - dropped], dropped
+
+
+def _redact_cuts(text: str) -> str:
+    """Apply _redact_before_cut to the text before each cut marker (see _CUT_MARKER), adding what it
+    dropped to the marker's count."""
+    parts: list[str] = []
+    done = 0
+    for marker in _CUT_MARKER.finditer(text):
+        kept, dropped = _redact_before_cut(text[done : marker.start()])
+        parts += [kept, f"...[truncated {int(marker.group(1)) + dropped} chars]"]
+        done = marker.end()
+    parts.append(text[done:])
+    return "".join(parts)
+
+
 class RedactingFormatter(logging.Formatter):
     def __init__(self, fmt: str | None = None, datefmt: str | None = None, *, addresses: bool = True) -> None:
         super().__init__(fmt, datefmt)
         self.addresses = addresses
 
     def format(self, record: logging.LogRecord) -> str:
-        text = super().format(record)
+        # Cut first, then redact what is kept: a rule never sees more than MAX_LOG_CHARS, and the
+        # marker is added before redaction so it can't be part of a match.
+        text = _redact_cuts(_cap(super().format(record)))
         return redact(text) if self.addresses else redact_secrets(text)
 
 

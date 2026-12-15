@@ -122,6 +122,38 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 log = logging.getLogger(__name__)
 
+# Most of a client-controlled value (request path, JWT error text) a denial log line may carry.
+LOG_VALUE_LIMIT = 256
+# Characters _clip shows as escapes: C0 controls and DEL, C1 controls, and the Unicode line and
+# paragraph separators. Any of them could start a new line in a log, or move a terminal's cursor.
+_CONTROL_CHARS = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+_SHORT_ESCAPES = {"\n": "\\n", "\r": "\\r", "\t": "\\t"}
+
+
+def _escape_control(match: re.Match[str]) -> str:
+    char = match.group()
+    return _SHORT_ESCAPES.get(char) or (f"\\x{ord(char):02x}" if ord(char) < 0x100 else f"\\u{ord(char):04x}")
+
+
+def _clip(value: object, limit: int = LOG_VALUE_LIMIT) -> str:
+    """``value`` as text, control characters escaped, cut to ``limit`` characters with a marker
+    saying how much went.
+
+    For anything a client chose that goes into a log line. Escaped (``\\n``, ``\\r``, ``\\x1b``) so
+    the value can't start a line of its own and pass for one the server wrote; escaped before the
+    cut, so the cut keeps ``limit`` characters of what is logged and the count is of those too.
+    Only client values: the formatter leaves the rest of a line alone, tracebacks included.
+    Cut here, before the logging formatter redacts the line, so no redaction rule ever sees more
+    than ``limit`` characters of it. (logsafe.py has its own cap for whole lines and recognises
+    this marker, so it can redact a secret the cut left unfinished; the modules can't import
+    each other.)
+    """
+    text = _CONTROL_CHARS.sub(_escape_control, str(value))
+    if len(text) <= limit:
+        return text
+    return f"{text[:limit]}...[truncated {len(text) - limit} chars]"
+
+
 ACCESS_HEADER = "cf-access-jwt-assertion"
 HEALTH_PATH = "/healthz"
 # The commit the installed code comes from, for the health body. install.sh writes $PREFIX/COMMIT
@@ -557,7 +589,8 @@ def _caller_in(request: Any) -> Caller:
 
 def _log_outcome(caller: Caller | None, tool: str, level: str, outcome: str) -> None:
     kind, shown = (caller.kind, caller.shown) if caller is not None else ("unknown", "unknown")
-    log.info("Authorization: %s caller %s, tool %s, tier %s: %s", kind, shown, tool, level, outcome)
+    # The outcome can quote a tier function's error, which can quote the call's arguments.
+    log.info("Authorization: %s caller %s, tool %s, tier %s: %s", kind, _clip(shown), tool, level, _clip(outcome))
 
 
 async def _authorize(spec: TierSpec, tool: str, ctx: Context[Any, Any], args: Mapping[str, Any]) -> Any:
@@ -931,8 +964,8 @@ class AccessMiddleware:
                 log.warning(
                     "Denied %s %s from %s: forwarded by a proxy (%s), and without Cloudflare Access this server only "
                     "serves requests from this machine. Set CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD.",
-                    scope.get("method"),
-                    scope["path"],
+                    _clip(scope.get("method")),
+                    _clip(scope["path"]),
                     client[0],
                     ", ".join(forwarded),
                 )
@@ -971,10 +1004,12 @@ class AccessMiddleware:
                 caller = self.verifier.caller(claims, self.automation_tiers)
             except AccessDenied as exc:
                 client = scope.get("client") or ("?", 0)
-                log.warning("Denied %s %s from %s: %s", scope.get("method"), scope["path"], client[0], exc)
+                log.warning(
+                    "Denied %s %s from %s: %s", _clip(scope.get("method")), _clip(scope["path"]), client[0], _clip(exc)
+                )
                 await _plain(send, 403, {"error": "forbidden"})
                 return
-            log.debug("Access OK for %s caller %s", caller.kind, caller.shown)
+            log.debug("Access OK for %s caller %s", caller.kind, _clip(caller.shown))
         scope.setdefault("state", {})[CALLER_STATE_KEY] = caller
         await self.app(scope, receive, send)
 
