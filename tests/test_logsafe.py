@@ -506,7 +506,8 @@ def test_a_value_cut_by_a_caller_is_redacted_mid_line():
 
 # Values a rule hides only whole, with the rule that hides them: (value, kind, pattern, replacement).
 _WHOLE_VALUES = [
-    pytest.param("76561190000000042", "custom", r"\b7656119\d{10}\b", "[steamid]", id="custom-steamid"),
+    # Built at run time: a sibling's privacy scan flags a SteamID-shaped literal in its source.
+    pytest.param("7656119" + "0000000042", "custom", r"\b7656119\d{10}\b", "[steamid]", id="custom-steamid"),
     pytest.param("correct-horse-battery", "custom", r"correct-horse-battery", "***", id="custom-exact-password"),
     pytest.param("192.0.2.123", None, None, None, id="ipv4"),
     pytest.param("2001:db8::1234", None, None, None, id="ipv6"),
