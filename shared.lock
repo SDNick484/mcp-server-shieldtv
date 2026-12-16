@@ -4,5 +4,5 @@
 # present, is the tag on that commit: a label only, the commit is the pin. An
 # optional `exclude = ["remote"]` names shared modules this repo doesn't take.
 repo = "SDNick484/mcp-server-shared"
-commit = "f9f07ddfe889dd1a9c205084f0bc50f345331422"
+commit = "dec831c238906517714424a00e8abda023f7f9f8"
 package = "shieldtv_mcp"
