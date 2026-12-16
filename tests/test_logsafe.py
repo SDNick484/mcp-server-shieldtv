@@ -425,6 +425,157 @@ def test_formatter_without_address_redaction_still_hides_secrets():
     assert RedactingFormatter("%(message)s").format(record) == "Denied [jwt redacted] from x.x.x.9"
 
 
+def test_formatter_caps_a_runaway_message_before_redacting():
+    line = "a" * 100_000 + f" {JWT} at 192.0.2.147"
+    record = logging.LogRecord("x", logging.WARNING, __file__, 1, "%s", (line,), None)
+    out = RedactingFormatter("%(message)s").format(record)
+    assert len(out) < logsafe.MAX_LOG_CHARS + 100
+    # The kept part is one unbroken run, the start of a token: it is dropped, and the count says so.
+    assert out == f"...[truncated {len(line)} chars]"
+
+
+def test_formatter_cap_leaves_normal_lines_alone_and_redacts_the_kept_part():
+    # A secret wholly inside the kept part is still redacted; the cap is applied first.
+    head = "a" * (logsafe.MAX_LOG_CHARS - len(JWT) - 2)
+    line = f"{head} {JWT} {'b' * 500}"
+    out = RedactingFormatter("%(message)s").format(logging.LogRecord("x", 30, __file__, 1, line, (), None))
+    assert JWT not in out and "[jwt redacted]" in out and "truncated" in out
+    short = logging.LogRecord("x", 30, __file__, 1, "ok %s", ("192.0.2.1",), None)
+    assert RedactingFormatter("%(message)s").format(short) == "ok x.x.x.1"
+
+
+def _format_capped(line: str) -> str:
+    record = logging.LogRecord("x", logging.WARNING, __file__, 1, "%s", (line,), None)
+    return RedactingFormatter("%(message)s").format(record)
+
+
+def test_a_pem_key_cut_before_its_end_line_is_redacted():
+    body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC"
+    line = "a" * 100 + "-----BEGIN PRIVATE KEY-----\n" + body * 400 + "\n-----END PRIVATE KEY-----\n" + "tail" * 100
+    cut = 100 + len("-----BEGIN PRIVATE KEY-----\n") + 200  # inside the key body
+    assert cut < logsafe.MAX_LOG_CHARS
+    out = logsafe._redact_cuts(logsafe._cap(line, cut))
+    assert body not in out and "BEGIN" not in out
+    assert out == "a" * 100 + "[pem redacted]...[truncated " + str(len(line) - cut) + " chars]"
+
+
+def test_the_formatters_own_cut_redacts_an_unfinished_pem():
+    body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC"
+    line = "key: -----BEGIN PRIVATE KEY-----\n" + body * 400 + "\n-----END PRIVATE KEY-----"
+    out = _format_capped(line)
+    assert body not in out and out.startswith("key: [pem redacted]...[truncated ")
+
+
+def test_a_complete_pem_before_the_cut_and_one_cut_short_both_go():
+    body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC"
+    key = f"-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----"
+    out = _format_capped(f"{key} {'x' * 8000} -----BEGIN PRIVATE KEY-----\n{body * 40}")
+    assert body not in out and out.count("[pem redacted]") == 2
+
+
+@pytest.mark.parametrize(
+    "unfinished",
+    [
+        '{"password": "hunter2hunter2',  # JSON value, closing quote cut
+        "{'api_key': 'abcdef0123456789",
+        "mqtt://user:hunter2hunter2",  # URL password, "@" cut
+        "?access_token=abcdef0123456789",  # needs nothing after the value
+        "Authorization: Basic dXNlcjpwYXNzd29yZA",
+        "MQTT_PASSWORD=hunter2hunter2",
+        "cf-access-client-secret: 0123456789abcdef",
+        "CF_Authorization=abcdef0123456789",
+    ],
+)
+def test_a_value_cut_part_way_is_still_redacted(unfinished):
+    out = _format_capped("x" * (logsafe.MAX_LOG_CHARS - len(unfinished) - 1) + "\n" + unfinished + " more text after")
+    assert "hunter2" not in out and "abcdef0123" not in out and "dXNlcjpw" not in out and "0123456789abcdef" not in out
+
+
+def test_a_value_cut_by_a_caller_is_redacted_mid_line():
+    # remote.py cuts a client's path and writes the marker; the line goes on after it.
+    marker = "...[truncated 900 chars]"
+    for unfinished in [
+        '{"password": "hunter2hunter2',
+        "mqtt://user:hunter2hunter2",
+        "-----BEGIN PRIVATE KEY-----\nMIIEvQ",
+    ]:
+        out = _format_capped(f"Denied POST /{unfinished}{marker} from 192.0.2.9: invalid")
+        assert "hunter2" not in out and "MIIEvQ" not in out
+        assert out.endswith(f"{marker} from x.x.x.9: invalid")
+
+
+# Values a rule hides only whole, with the rule that hides them: (value, kind, pattern, replacement).
+_WHOLE_VALUES = [
+    pytest.param("76561190000000042", "custom", r"\b7656119\d{10}\b", "[steamid]", id="custom-steamid"),
+    pytest.param("correct-horse-battery", "custom", r"correct-horse-battery", "***", id="custom-exact-password"),
+    pytest.param("192.0.2.123", None, None, None, id="ipv4"),
+    pytest.param("2001:db8::1234", None, None, None, id="ipv6"),
+    pytest.param("00:00:5e:00:53:af", None, None, None, id="mac"),
+    pytest.param("user@example.com", None, None, None, id="email"),
+    pytest.param(JWT, None, None, None, id="jwt"),
+    pytest.param("abcdef/ghijklmnop=", None, None, None, id="bearer-token-with-slash"),
+    pytest.param(
+        "123e4567-e89b-12d3-a456-426614174000",
+        "identifier",
+        r"\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b",
+        "[uuid]",
+        id="identifier-uuid",
+    ),
+]
+
+
+def _before_marker(out: str) -> str:
+    assert "...[truncated " in out
+    return out.split("...[truncated ", 1)[0]
+
+
+@pytest.mark.parametrize(("value", "kind", "pattern", "replacement"), _WHOLE_VALUES)
+def test_no_part_of_a_value_survives_in_front_of_a_cut(value, kind, pattern, replacement, custom_patterns):
+    if kind == "custom":
+        register_custom_pattern(pattern, replacement)
+    elif kind == "identifier":
+        register_identifier_pattern(pattern, replacement)
+    lead = "Bearer " if value.startswith("abcdef/") else ""
+    whole = _format_capped(f"see {lead}{value} ok")
+    assert value not in whole  # the rule does hide it whole
+    for split in range(1, len(value)):
+        kept = value[:split]
+        prefixes = tuple(value[:n] for n in range(1, split + 1))
+        # The formatter's own cap, landing inside the value.
+        filler = "x" * (logsafe.MAX_LOG_CHARS - len(lead) - split - 1)
+        out = _before_marker(_format_capped(f"{filler} {lead}{value} more text after"))
+        assert not out.endswith(prefixes), (split, out[-40:])
+        # A caller's cut (remote.py's _clip), with the line going on after the marker.
+        out = _format_capped(f"Denied POST /{lead}{kept}...[truncated 900 chars] from 192.0.2.9: invalid")
+        assert not _before_marker(out).endswith(prefixes), (split, out)
+        assert out.endswith(" chars] from x.x.x.9: invalid")
+
+
+def test_the_cut_count_includes_what_was_dropped():
+    out = _format_capped("word " + "a" * 9000)
+    assert out == "word ...[truncated 9000 chars]"
+    marker = "...[truncated 10 chars]"
+    assert logsafe._redact_cuts(f"GET /x/192.0.2.{marker} ok") == "GET /x/...[truncated 18 chars] ok"
+    # Nothing is dropped when the cut is already at a delimiter, or right after a redacted value.
+    assert logsafe._redact_cuts(f"GET /x/{marker} ok") == f"GET /x/{marker} ok"
+    assert logsafe._redact_cuts(f'{{"password": "abc{marker}') == f'{{"password": "***{marker}'
+
+
+def test_text_without_a_cut_marker_is_unchanged_by_the_cut_rules():
+    assert logsafe._redact_cuts("-----BEGIN PRIVATE KEY-----\nabc") == "-----BEGIN PRIVATE KEY-----\nabc"
+    assert logsafe._redact_cuts('{"password": "abc') == '{"password": "abc'
+    assert logsafe._redact_cuts("from 192.0.2.1") == "from 192.0.2.1"
+
+
+def test_cut_handling_is_linear():
+    start = time.perf_counter()
+    _format_capped("-----BEGIN A-----" * 2000 + '"password": "' * 2000 + "a://a:" * 2000)
+    # Many markers, each after a long run with no delimiter: the partial token is found once each.
+    logsafe._redact_cuts(("a" * 5000 + "...[truncated 1 chars]") * 20)
+    logsafe._redact_cuts("bearer " * 2000 + "...[truncated 1 chars]")
+    assert time.perf_counter() - start < 2
+
+
 def test_tracebacks_are_redacted_too():
     try:
         raise ConnectionError(f"connect to 192.0.2.147 failed, token {JWT}")
@@ -434,6 +585,103 @@ def test_tracebacks_are_redacted_too():
         record = logging.LogRecord("x", logging.ERROR, __file__, 1, "boom", (), sys.exc_info())
     out = RedactingFormatter("%(message)s").format(record)
     assert "192.0.2.147" not in out and JWT not in out and "x.x.x.147" in out
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        (f"x-{JWT} ok", "x-[jwt redacted] ok"),  # right after a "-", inside a longer base64url run
+        (f"eyJ-{JWT} ok", "[jwt redacted] ok"),  # the run's first "eyJ" starts it
+        (f"eyJ-eyJ-eyJ {JWT}", "eyJ-eyJ-eyJ [jwt redacted]"),  # a run that isn't one, then one that is
+        ("cfg_mqtt://user:hunter2@192.0.2.2", "cfg_mqtt://user:***@192.0.2.2"),  # the scheme is the whole word
+        ("git+ssh://user:hunter2@192.0.2.2/r", "git+ssh://user:***@192.0.2.2/r"),
+    ],
+)
+def test_secrets_inside_longer_runs(line, expected):
+    assert redact_secrets(line) == expected
+
+
+def test_pem_blocks_end_at_the_next_end_line():
+    cert = "-----BEGIN CERTIFICATE-----\nMIIBCgKCAQEA\n-----END CERTIFICATE-----"
+    assert redact_secrets(f"chain:\n{cert}\n{cert}\nok") == "chain:\n[pem redacted]\n[pem redacted]\nok"
+    # A BEGIN line with no END line after it is left alone.
+    assert redact_secrets(f"{cert} -----BEGIN X-----tail") == "[pem redacted] -----BEGIN X-----tail"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "a" * 50_000,  # every position of a run of letters could start a URL scheme
+        "a" * 25_000 + "://" + "b" * 25_000,  # ... and each would read the whole host
+        "eyJ-" * 12_500,  # every "eyJ" could start a JWT that runs to the end of the run
+        "-----BEGIN A" * 4_000,  # every BEGIN line could look for an END line to the end of the text
+    ],
+)
+def test_redaction_is_linear_in_the_line_length(line, custom_patterns):
+    # A client decides how long some logged lines are (a request path, a JWT's kid), and the
+    # formatter runs in the event loop, so no rule may do work in the square of a line's length.
+    start = time.perf_counter()
+    assert redact(line) == line
+    assert time.perf_counter() - start < 1.0
+
+
+def _fill(head: str, unit: str) -> str:
+    """``head`` and then ``unit`` repeated, MAX_LOG_CHARS long: the most of a line any rule sees."""
+    return (head + unit * logsafe.MAX_LOG_CHARS)[: logsafe.MAX_LOG_CHARS]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        # _AUTHORIZATION: the whitespace between the separator and the scheme
+        pytest.param(_fill("authorization:", " "), id="authorization-colon-spaces"),
+        pytest.param(_fill("authorization=", "\n"), id="authorization-equals-newlines"),
+        pytest.param(_fill("Proxy-Authorization:", "\t"), id="proxy-authorization-tabs"),
+        pytest.param(_fill('Authorization: "', " "), id="authorization-quote-spaces"),
+        pytest.param(_fill("'authorization': ", "\n "), id="authorization-dict-key"),
+        # _HEADER_SECRET: every line start, and the whitespace after a name
+        pytest.param(_fill("", "\n"), id="header-newlines"),
+        pytest.param(_fill("", "\n \n"), id="header-newline-space-mix"),
+        pytest.param(_fill("", "\r\n"), id="header-crlf"),
+        pytest.param(_fill("token:", "\n"), id="header-name-then-newlines"),
+        pytest.param(_fill("token", " \n"), id="header-name-then-blank-lines"),
+        # Fixed earlier (_redact_pem, _redact_jwts); here so they stay fixed at the cap.
+        pytest.param(_fill("", "-----BEGIN A"), id="pem-begin-lines"),
+        pytest.param(_fill("", "eyJ-"), id="jwt-starts"),
+    ],
+)
+@pytest.mark.parametrize("rules", [redact, redact_secrets])
+def test_each_rule_is_linear_at_the_line_cap(line, rules):
+    # The formatter cuts a line to MAX_LOG_CHARS and then redacts it in the event loop, so a line of
+    # that length is the worst case a client can buy. A rule that backtracks over the whitespace in
+    # it takes seconds there; a linear one takes a few milliseconds even on a slow runner.
+    assert len(line) == logsafe.MAX_LOG_CHARS
+    start = time.perf_counter()
+    assert rules(line) == line
+    assert time.perf_counter() - start < 0.5
+
+
+@pytest.mark.parametrize(
+    "line, expected",
+    [
+        ("  x-api-key: S3CRET", "  x-api-key: ***"),  # indented
+        ("\tpassword:\tS3CRET", "\tpassword:\t***"),
+        ("token : S3CRET", "token : ***"),  # space before the colon
+        # A header dump: one value each. The value runs to the "\n", so a CRLF dump loses its "\r"s.
+        (
+            "Host: h\r\nCF-Access-Client-Secret: S3CRET\r\nX-Api-Key: S3CRET\r\n",
+            "Host: h\r\nCF-Access-Client-Secret: ***\nX-Api-Key: ***\n",
+        ),
+        ("\n\n  token: S3CRET\nnext", "\n\n  token: ***\nnext"),  # after blank lines
+        ("token:\nnext line", "token:\nnext line"),  # a name with no value: the next line is its own
+        ('Authorization: "Basic S3CRET"', 'Authorization: "Basic [redacted]"'),
+        ("authorization =  basic S3CRET", "authorization =  basic [redacted]"),
+        ("Authorization:\tBearer S3CRETS3CRET", "Authorization:\tBearer [redacted]"),
+    ],
+)
+def test_header_and_authorization_shapes(line, expected):
+    assert redact_secrets(line) == expected
+    assert redact(line) == expected
 
 
 def test_mask_ip():

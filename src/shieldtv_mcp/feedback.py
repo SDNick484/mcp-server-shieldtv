@@ -322,7 +322,9 @@ class FeedbackStore:
         """Log the first failure of a streak (never the report text), and say nothing was saved."""
         if not self._warned:
             self._warned = True
-            log.warning("feedback not saved (%s failed): %s: %s", what, type(exc).__name__, exc)
+            # A scrub's error can quote the text it was given, the report itself: log only its type.
+            detail = type(exc).__name__ if what == "scrub" else f"{type(exc).__name__}: {exc}"
+            log.warning("feedback not saved (%s failed): %s", what, detail)
         return self._no("error", "The feedback could not be saved; carry on without it.")
 
     @staticmethod

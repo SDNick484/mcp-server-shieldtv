@@ -484,6 +484,131 @@ async def test_middleware_denies_an_unadmitted_service_token_with_403():
     assert seen == [] and sent[0]["status"] == 403
 
 
+def test_clip_cuts_long_values_and_says_how_much():
+    assert remote._clip("/mcp") == "/mcp"
+    assert remote._clip("a" * remote.LOG_VALUE_LIMIT) == "a" * remote.LOG_VALUE_LIMIT
+    assert remote._clip("a" * 300, 10) == "a" * 10 + "...[truncated 290 chars]"
+    assert remote._clip(None) == "None"
+
+
+@pytest.mark.anyio
+async def test_a_path_clipped_inside_an_address_logs_no_part_of_it(caplog):
+    # remote.py cuts the path; logsafe.py, which formats the line, drops what is left of the address.
+    logsafe = pytest.importorskip("shieldtv_mcp.logsafe")
+    path = "/" + "x" * (remote.LOG_VALUE_LIMIT - len("/192.0.2.")) + "/192.0.2.123/rest"
+    verifier = remote.AccessVerifier(POLICY, public_key)
+    await denial_log_for(verifier, path, [], caplog)
+    (record,) = [r for r in caplog.records if r.name == remote.__name__ and "Denied" in r.getMessage()]
+    out = logsafe.RedactingFormatter("%(message)s").format(record)
+    assert "192.0.2" not in out and "/...[truncated " in out
+
+
+def test_clip_escapes_control_characters():
+    # A client-chosen value must not start a line of its own in the log.
+    assert remote._clip("/a\nb\rc\td") == "/a\\nb\\rc\\td"
+    assert remote._clip("\x00\x1b[31m\x7f") == "\\x00\\x1b[31m\\x7f"
+    assert remote._clip("\x85\x9b\u2028\u2029") == "\\x85\\x9b\\u2028\\u2029"  # C1, and Unicode line breaks
+    assert remote._clip("/caf\u00e9/\u65e5\u672c") == "/caf\u00e9/\u65e5\u672c"  # printable text stays as it is
+    # Escaped before the cut, so the cut keeps `limit` characters of what is logged, and the count is honest.
+    assert remote._clip("\n" * 10, 4) == "\\n\\n...[truncated 16 chars]"
+
+
+def denial_messages(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name == remote.__name__ and "Denied" in r.getMessage()]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("site", ["access-denied", "forwarded"])
+async def test_a_denied_path_with_line_breaks_is_logged_as_one_line(caplog, site):
+    # Both denial sites; the server decodes %0A and %0D in the path to the characters themselves.
+    if site == "access-denied":
+        cfg, headers = automation_cfg(), {}
+    else:
+        cfg, headers = LOCAL, {"x-forwarded-for": "203.0.113.7"}
+    caplog.set_level("WARNING", logger=remote.__name__)
+    async with running(cfg, []) as base, httpx2.AsyncClient() as http:
+        resp = await http.post(f"{base}/thing/mcp%0Asecond%20line%0D%0Athird%0Dline", json={}, headers=headers)
+        assert resp.status_code == 403
+    (msg,) = denial_messages(caplog)
+    assert "\n" not in msg and "\r" not in msg
+    assert "/thing/mcp\\nsecond line\\r\\nthird\\rline" in msg
+
+
+@pytest.mark.anyio
+async def test_line_breaks_in_denial_error_text_are_escaped(caplog):
+    # PyJWT's key lookup puts the (client-chosen) key id into its error text, unquoted.
+    async def no_such_key(_token: str) -> object:
+        raise jwt.PyJWKClientError('Unable to find a signing key that matches: "k\nsecond line"')
+
+    verifier = remote.AccessVerifier(POLICY, no_such_key)
+    msg = await denial_log_for(verifier, "/mcp", [(remote.ACCESS_HEADER.encode(), token().encode())], caplog)
+    assert "\n" not in msg and "k\\nsecond line" in msg
+
+
+def test_authorization_log_escapes_line_breaks(caplog):
+    caplog.set_level("INFO", logger=remote.__name__)
+    caller = remote.Caller("automated", "token\n1", frozenset({"read"}))
+    remote._log_outcome(caller, "status", "read", "refused (bad\r\nvalue)")
+    (record,) = [r for r in caplog.records if r.name == remote.__name__]
+    expected = "Authorization: automated caller token\\n1, tool status, tier read: refused (bad\\r\\nvalue)"
+    assert record.getMessage() == expected
+
+
+async def denial_log_for(verifier, path, headers, caplog, *, local_only=False):
+    caplog.set_level("WARNING", logger=remote.__name__)
+    sent: list[dict] = []
+
+    async def inner(scope, receive, send):
+        raise AssertionError("a denied request must not reach the app")
+
+    async def send(message):
+        sent.append(message)
+
+    async def receive():
+        return {"type": "http.request"}
+
+    app = remote.AccessMiddleware(inner, verifier, local_only=local_only)
+    scope = {"type": "http", "method": "POST", "path": path, "headers": headers, "client": ("192.0.2.9", 1234)}
+    await app(scope, receive, send)
+    assert sent[0]["status"] == 403
+    (record,) = [r for r in caplog.records if r.name == remote.__name__ and "Denied" in r.getMessage()]
+    return record.getMessage()
+
+
+@pytest.mark.anyio
+async def test_access_denial_log_is_bounded_for_a_16kb_path(caplog):
+    path = "/" + "x" * (16 * 1024)
+    verifier = remote.AccessVerifier(POLICY, public_key)
+    msg = await denial_log_for(verifier, path, [], caplog)
+    assert len(msg) < 1024 and "...[truncated 16129 chars]" in msg
+    assert "x" * (remote.LOG_VALUE_LIMIT + 1) not in msg
+
+
+@pytest.mark.anyio
+async def test_access_denial_log_is_bounded_for_long_error_text(caplog):
+    # PyJWT's key lookup puts the (client-chosen) key id into its error text.
+    async def no_such_key(_token: str) -> object:
+        raise jwt.PyJWKClientError(f"Unable to find a signing key that matches {'k' * 16384!r}")
+
+    verifier = remote.AccessVerifier(POLICY, no_such_key)
+    msg = await denial_log_for(verifier, "/mcp", [(remote.ACCESS_HEADER.encode(), token().encode())], caplog)
+    assert len(msg) < 1024 and "truncated" in msg
+
+
+@pytest.mark.anyio
+async def test_forwarded_denial_log_is_bounded_for_a_16kb_path(caplog):
+    path = "/" + "x" * (16 * 1024)
+    msg = await denial_log_for(None, path, [(b"x-forwarded-for", b"203.0.113.7")], caplog, local_only=True)
+    assert len(msg) < 1024 and "...[truncated 16129 chars]" in msg and "x-forwarded-for" in msg
+
+
+@pytest.mark.anyio
+async def test_short_denial_paths_are_logged_whole(caplog):
+    verifier = remote.AccessVerifier(POLICY, public_key)
+    msg = await denial_log_for(verifier, "/thing/mcp", [], caplog)
+    assert msg.startswith("Denied POST /thing/mcp from 192.0.2.9: ") and "truncated" not in msg
+
+
 @pytest.mark.anyio
 async def test_unadmitted_service_token_gets_403_over_http():
     """Review Focus 1, end to end: today this token gets in; with nothing configured it must not."""
