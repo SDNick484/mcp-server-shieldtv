@@ -16,6 +16,7 @@ import json
 import stat
 
 import pytest
+from cryptography.hazmat.primitives import hashes
 
 from shieldtv_mcp import cli
 from shieldtv_mcp.client import ShieldClient, ShieldError
@@ -282,7 +283,7 @@ def two_addresses():
     return "127.0.0.2", "127.0.0.3"
 
 
-async def moved_shield(home, two_addresses, monkeypatch, *, same_device: bool):
+async def moved_shield(home, two_addresses, monkeypatch, *, same_device: bool, same_mac: bool = True):
     old_ip, new_ip = two_addresses
     first = await FakeShield(host=old_ip, client_cert=client_cert(home)).start()
     (home / "config.json").write_text(json.dumps({"port": first.remote_port, "pairing_port": first.pairing_port}))
@@ -300,16 +301,18 @@ async def moved_shield(home, two_addresses, monkeypatch, *, same_device: bool):
     await first.stop()
     second = FakeShield(
         host=new_ip,
-        mac=first.mac if same_device else "00:04:4B:FF:FF:FF",
+        mac=first.mac if same_mac else "00:04:4B:FF:FF:FF",
         remote_port=first.remote_port,
         pairing_port=first.pairing_port,
     )
+    if same_device:
+        second.same_certificate_as(first)
     second.trusted = list(first.trusted)
     await second.start()
     return c, second, new_ip
 
 
-async def test_a_moved_shield_is_found_by_its_mac(home, two_addresses, monkeypatch):
+async def test_a_moved_shield_is_found_by_its_certificate(home, two_addresses, monkeypatch):
     c, second, new_ip = await moved_shield(home, two_addresses, monkeypatch, same_device=True)
     try:
         await eventually(lambda: c.available and c.settings.host == new_ip)
@@ -322,8 +325,9 @@ async def test_a_moved_shield_is_found_by_its_mac(home, two_addresses, monkeypat
         await second.stop()
 
 
-async def test_a_different_device_at_the_new_address_is_not_adopted(home, two_addresses, monkeypatch):
-    c, second, _ = await moved_shield(home, two_addresses, monkeypatch, same_device=False)
+@pytest.mark.parametrize("same_mac", [False, True])  # a MAC is public, so a matching one proves nothing
+async def test_a_different_device_at_the_new_address_is_not_adopted(home, two_addresses, monkeypatch, same_mac):
+    c, second, _ = await moved_shield(home, two_addresses, monkeypatch, same_device=False, same_mac=same_mac)
     try:
         await asyncio.sleep(0.6)  # several rediscovery rounds
         assert not c.available and c.settings.host == "127.0.0.2"  # never guess a device
@@ -331,6 +335,21 @@ async def test_a_different_device_at_the_new_address_is_not_adopted(home, two_ad
     finally:
         await c.stop()
         await second.stop()
+
+
+async def test_a_pairing_without_a_fingerprint_gets_one_at_the_next_connect(home, paired):
+    config = json.loads((home / "config.json").read_text())
+    fingerprint = config.pop("cert_sha256")
+    assert fingerprint == paired.server_cert.fingerprint(hashes.SHA256()).hex()
+    (home / "config.json").write_text(json.dumps(config))  # as an older version's `pair` left it
+    c = ShieldClient(load_settings())
+    await c.start()
+    try:
+        await eventually(lambda: c.settings.cert_sha256 == fingerprint)
+        assert json.loads((home / "config.json").read_text())["cert_sha256"] == fingerprint
+        assert c.available and paired.connections == 2  # pair's, and this one: saving it didn't reconnect
+    finally:
+        await c.stop()
 
 
 async def test_launch_while_asleep_says_so(connected, paired, monkeypatch):

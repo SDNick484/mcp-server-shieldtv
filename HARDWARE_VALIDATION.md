@@ -210,7 +210,7 @@ Confirms: **S-TLS-REJECT**; the re-pair pickup.
 
 ## 8. A new address
 
-With the server running and `config.json` holding the `mac` from step 1:
+With the server running and `config.json` holding the `cert_sha256` from step 1:
 
 1. Give the Shield a different IP: change its DHCP reservation and reboot it, or set a static IP
    in its network settings.
@@ -220,10 +220,11 @@ With the server running and `config.json` holding the `mac` from step 1:
 3. Put the address back the same way. The server follows again.
 
 If it never moves: `discover` (step 3) must list the Shield at the new address, and
-`doctor` at the new address must show the same MAC. A different MAC **contradicts
-S-CERT-MAC**: record both.
+`doctor` at the new address must pass its identity check. A different MAC **contradicts
+S-CERT-MAC**, and "its certificate isn't the one saved at pairing" **contradicts
+S-CERT-STABLE**: record both.
 
-Confirms: **S-CERT-MAC**, **S-MDNS** (again).
+Confirms: **S-CERT-MAC**, **S-CERT-STABLE**, **S-MDNS** (again).
 
 ## 9. With Claude: resources and prompts
 
@@ -275,6 +276,7 @@ Then add `https://<public host>/shieldtv/mcp` as a custom connector in Claude an
 | `S-REMOTE-HANDSHAKE` | 2    | high              | already hardware-verified                                |
 | `S-TLS-REJECT`       | 7    | medium            |                                                          |
 | `S-CERT-MAC`         | 1, 2, 8 | medium         | name/MAC read (1), silent on the TV (2), stable (8)      |
+| `S-CERT-STABLE`      | 8    | medium            | also after the next system update                         |
 | `S-MDNS`             | 3, 8 | high              | no answer can be the network, not the Shield             |
 | `S-RECONNECT`        | 5    | high              | already hardware-verified                                |
 | `S-SLEEP-CONNECTION` | 5    | medium            | the longer the standby, the better the evidence          |

@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, get_args
@@ -131,10 +132,12 @@ class Settings:
     # Opt-in: set by `adb-setup` once the Shield has accepted adb_key_path.
     adb: bool = False
     adb_key_path: Path | None = None
-    # Saved by `pair` from the Shield's certificate: how it is recognized if
-    # its address changes (see ShieldClient.rediscover).
+    # Saved by `pair` from the Shield's certificate, to name it to a person.
     name: str | None = None
     mac: str | None = None
+    # The certificate's SHA-256: how the Shield is recognized (identity.py), before a new address is adopted and
+    # before every ADB connection. None after a pairing by an older version, until the next connect saves it.
+    cert_sha256: str | None = None
     # Real Shields use 6466/6467; other values are for the simulator.
     port: int = REMOTE_PORT
     pairing_port: int = PAIRING_PORT
@@ -210,6 +213,15 @@ def _volume_up_limit(env: str | None, value: Any, problems: list[str]) -> int:
     return VOLUME_UP_LIMIT
 
 
+def _fingerprint(value: Any, problems: list[str]) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, str) and re.fullmatch(r"[0-9a-fA-F]{64}", value):
+        return value.lower()
+    problems.append("ignoring cert_sha256 in config.json: expected 64 hex digits; re-run pair")
+    return None
+
+
 def _flag(value: str | None) -> bool:
     return (value or "").strip().lower() in ("1", "true", "yes", "on")
 
@@ -246,6 +258,7 @@ def load_settings(host_override: str | None = None) -> Settings:
         adb_key_path=d / "adbkey",
         name=data.get("name") if isinstance(data.get("name"), str) else None,
         mac=data.get("mac") if isinstance(data.get("mac"), str) else None,
+        cert_sha256=_fingerprint(data.get("cert_sha256"), problems),
         port=port,
         pairing_port=pairing_port,
         dry_run=_flag(os.environ.get("SHIELDTV_DRY_RUN")),

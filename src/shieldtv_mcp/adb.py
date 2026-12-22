@@ -38,6 +38,7 @@ from adb_shell.exceptions import (
 )
 from typing_extensions import TypedDict
 
+from . import identity
 from .client import ShieldError
 from .config import Settings
 
@@ -341,6 +342,32 @@ def _signer_and_host(settings: Settings) -> tuple[Any, str]:
     return PythonRSASigner.FromRSAKeyPath(str(settings.adb_key_path)), settings.host
 
 
+async def require_shield(settings: Settings, host: str) -> None:
+    """Refuse unless the device at `host` shows the certificate saved at pairing.
+
+    Called before every ADB connection, because connecting is already too much: the login signs whatever challenge
+    the device sends with a key that grants a shell on the Shield. It doesn't cover a device that takes over the
+    Shield's own IP address, since the check and ADB are two connections; ADB over TCP can't be bound to one.
+    """
+    if settings.cert_sha256 is None:
+        raise ShieldError(
+            "The Shield's certificate isn't saved yet, and ADB needs it to tell the Shield from another device. "
+            "Re-run `mcp-server-shieldtv adb-setup` with the Shield on."
+        )
+    try:
+        seen = await identity.read_fingerprint(settings, host)
+    except (OSError, TimeoutError) as exc:
+        raise ShieldError(
+            f"Couldn't reach the Shield to check its certificate ({type(exc).__name__}). It may be asleep, "
+            "rebooting or unreachable."
+        ) from exc
+    if seen != settings.cert_sha256:
+        raise ShieldError(
+            "The device at the Shield's address isn't the paired Shield (its certificate differs), so nothing was "
+            "sent over ADB. If the Shield was factory reset, re-run `mcp-server-shieldtv pair`."
+        )
+
+
 async def _adb(
     settings: Settings,
     action: Callable[[Any], Awaitable[Any]],
@@ -355,6 +382,7 @@ async def _adb(
     needs long.
     """
     signer, host = _signer_and_host(settings)
+    await require_shield(settings, host)
     device = device_factory(host, ADB_PORT, default_transport_timeout_s=5.0)
     try:
         await device.connect(rsa_keys=[signer], auth_timeout_s=auth_timeout_s)

@@ -72,6 +72,15 @@ ASSUMPTIONS: tuple[Assumption, ...] = (
         "silence on the TV are not confirmed.",
     ),
     Assumption(
+        "S-CERT-STABLE",
+        "The certificate on the Shield's pairing port stays the same across reboots, updates, and address changes; "
+        "only a factory reset (or clearing the remote service's data) makes a new one.",
+        "the remote service keeps its key pair in its own storage; clients pair once and stay paired",
+        "medium",
+        note="If wrong, the Shield stops being recognized after the change: a new address isn't adopted and the ADB "
+        "tools refuse, both until `pair` is run again.",
+    ),
+    Assumption(
         "S-MDNS",
         "The Shield advertises _androidtvremote2._tcp over mDNS with its IPv4 address.",
         "androidtvremote2 and Home Assistant's Android TV Remote integration discover devices this way",

@@ -11,6 +11,10 @@
 - Every tool now has an authorization tier (`read`, `power-off`, `everyday` or `costly`), from the shared `@tier` in `remote.py` (synced to mcp-server-shared f4719e3). `shield_set_power` is `power-off` for `off` and `everyday` for `on`. `shield_reboot` is `costly`: it asks the person to confirm in a prompt the model can't answer, and refuses where the app can't show the prompt (today, everything but the Claude Code CLI). It runs once per yes.
 - `MCP_ALLOWED_SERVICE_TOKENS` (comma-separated Access service-token client IDs) and `MCP_AUTOMATION_TIERS` (what those callers may use; default `read,power-off`, never `costly`).
 
+### Security
+
+- The Shield is now recognized by its certificate's fingerprint, saved by `pair` as `cert_sha256`, instead of by the MAC address in it. A new address is adopted only when the device there shows the same certificate, and each ADB connection first checks that the device at the address is the paired Shield. A pairing from an older version gets its fingerprint at the next successful connect (or from `adb-setup`); until then the ADB tools refuse. `doctor` checks it too.
+
 ### Changed
 
 - The Alpine service starts the server with `python -m shieldtv_mcp` from the venv beside `run.sh`, and uses `/opt/mcp-server-shieldtv/current` when it exists (release mode). A plain `install.sh` install behaves as before.

@@ -16,9 +16,9 @@ What can go wrong, and what this class does about it:
     get_status still shows the last values, marked ``stale`` with ``as_of``.
   - The Shield moved to another address (DHCP): after ``rediscover_after``
     seconds unreachable, the watchdog looks for it by mDNS and recognizes it
-    by the MAC address in its certificate, saved by ``pair``. Only an exact
-    MAC match moves it; anything else stays an error (never guess a device).
-    ASSUMPTION S-CERT-MAC.
+    by its certificate, whose fingerprint ``pair`` saved. Only the same
+    certificate moves it; anything else stays an error (never guess a device).
+    ASSUMPTION S-CERT-STABLE.
   - The pairing files are unreadable (corrupt, wrong key): that is reported
     as such at startup, not retried forever as "unreachable".
   - The Shield rejects our certificate (unpaired on the TV): ``auth_failed``.
@@ -48,6 +48,7 @@ from androidtvremote2 import (
 from mcp.server.mcpserver.exceptions import ToolError
 from typing_extensions import TypedDict
 
+from . import identity
 from .config import (
     ALLOWED_KEYS,
     CLIENT_NAME,
@@ -302,6 +303,21 @@ class ShieldClient:
         self._set_available(True)
         remote.keep_reconnecting(invalid_auth_callback=self._on_invalid_auth)
         log.info("Connected to Shield at %s", s.host)
+        if s.cert_sha256 is None:
+            await self._save_fingerprint(s.host)
+
+    async def _save_fingerprint(self, host: str) -> None:
+        """Paired by a version that saved only the MAC: save the certificate's fingerprint now, from the address in
+        use and connected. Until it is saved, a new address isn't adopted and the ADB tools don't connect."""
+        try:
+            fingerprint = await identity.read_fingerprint(self.settings, host)
+        except (OSError, TimeoutError) as exc:
+            log.warning("Couldn't read the Shield's certificate (%s); trying again at the next connect.", exc)
+            return
+        save_config(cert_sha256=fingerprint)
+        self.settings = dataclasses.replace(self.settings, cert_sha256=fingerprint)
+        self._stamp = credential_stamp(self.settings)
+        log.info("Saved the Shield's certificate fingerprint.")
 
     async def _watchdog(self) -> None:
         """Every watch_interval: pick up a new pairing, or look for a Shield
@@ -321,7 +337,7 @@ class ShieldClient:
                     down is not None
                     and not self.available
                     and not self.auth_failed
-                    and self.settings.mac
+                    and self.settings.cert_sha256
                     and time.monotonic() - down >= self.rediscover_after
                     and time.monotonic() - self._last_search >= self.rediscover_after
                 ):
@@ -332,16 +348,18 @@ class ShieldClient:
                 log.exception("Shield watchdog failed; it will try again")
 
     async def rediscover(self) -> str | None:
-        """Look for this Shield (by the MAC saved at pairing) at another address.
+        """Look for this Shield (by the certificate saved at pairing) at another address.
 
-        Returns the new address after switching to it, else None. ASSUMPTION
-        S-CERT-MAC: the MAC in the Shield's certificate stays the same when its
-        address changes, and reading the certificate (a TLS connect to the
-        pairing port, no pairing) shows nothing on the TV. ASSUMPTION
-        S-MDNS: the Shield advertises _androidtvremote2._tcp."""
+        Returns the new address after switching to it, else None. Only the
+        same certificate counts; a matching MAC doesn't, since any device can
+        claim one (identity.py). ASSUMPTION S-CERT-STABLE: the certificate
+        stays the same when the address changes. ASSUMPTION S-CERT-MAC:
+        reading it (a TLS connect to the pairing port, no pairing) shows
+        nothing on the TV. ASSUMPTION S-MDNS: the Shield advertises
+        _androidtvremote2._tcp."""
         self._last_search = time.monotonic()
         s = self.settings
-        if not s.mac:
+        if not s.cert_sha256:
             return None
         try:
             found = await self._finder(5.0)
@@ -352,21 +370,18 @@ class ShieldClient:
         for ip in sorted(set(found.values())):
             if ip == s.host:
                 continue
-            probe = self._remote_factory(
-                CLIENT_NAME, str(s.cert_path), str(s.key_path), ip, api_port=s.port, pair_port=s.pairing_port
-            )
             try:
-                _, mac = await asyncio.wait_for(probe.async_get_name_and_mac(), 5.0)
-            except (TimeoutError, CannotConnect, OSError) as exc:
+                fingerprint = await identity.read_fingerprint(s, ip)
+            except (TimeoutError, OSError) as exc:
                 log.debug("Not the Shield: %s (%s)", ip, exc)
                 continue
-            if mac.lower() == s.mac.lower():
+            if fingerprint == s.cert_sha256:
                 matches.append(ip)
         if len(matches) != 1:
             if len(matches) > 1:
-                log.error("Several devices claim the Shield's MAC (%s); not switching.", ", ".join(matches))
+                log.error("The Shield answers at several addresses (%s); not switching.", ", ".join(matches))
             else:
-                log.info("The Shield (MAC %s) isn't answering anywhere else on the network either.", s.mac)
+                log.info("The Shield isn't answering anywhere else on the network either.")
             return None
         new = matches[0]
         log.warning("The Shield moved from %s to %s; switching and saving the new address.", s.host, new)
