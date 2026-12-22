@@ -909,6 +909,67 @@ async def test_health_check_exception_returns_503():
 
 
 @pytest.mark.anyio
+async def test_health_requests_share_one_check():
+    runs = 0
+
+    async def check():
+        nonlocal runs
+        runs += 1
+        await anyio.sleep(0.05)
+        return {"hub": f"answer {runs}"}
+
+    answers = []
+    async with running(CFG, [], health_check=check) as base, httpx2.AsyncClient() as http:
+
+        async def ask(path: str) -> None:
+            answers.append((await http.get(f"{base}{path}")).json())
+
+        async with anyio.create_task_group() as tg:  # at the same time, on both routes
+            for _ in range(10):
+                tg.start_soon(ask, "/healthz")
+                tg.start_soon(ask, "/thing/mcp/healthz")
+        await ask("/healthz")  # and just after
+    assert runs == 1 and answers == [{"status": "ok", "hub": "answer 1"}] * 21
+
+
+@pytest.mark.anyio
+async def test_a_health_answer_stands_for_the_interval(monkeypatch):
+    monkeypatch.setattr(remote, "HEALTH_CHECK_INTERVAL", 0.2)
+    results: list[Any] = [RuntimeError("hub unreachable"), True]
+
+    async def check():
+        result = results.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    async with running(CFG, [], health_check=check) as base, httpx2.AsyncClient() as http:
+        for expected in (503, 503):  # a failed check stands too
+            assert (await http.get(f"{base}/healthz")).status_code == expected
+        await anyio.sleep(0.25)
+        assert (await http.get(f"{base}/healthz")).status_code == 200
+
+
+@pytest.mark.anyio
+async def test_a_cancelled_health_check_counts_as_a_failed_one():
+    runs = 0
+
+    async def check():
+        nonlocal runs
+        runs += 1
+        await anyio.sleep_forever()
+
+    async def app(scope, receive, send):
+        raise AssertionError("not reached")
+
+    guard = remote.AccessMiddleware(app, None, health_check=check)
+    with anyio.move_on_after(0.05):
+        await guard._health()
+    assert await guard._health() == (503, {"status": "degraded", "error": "health check failed"})
+    assert runs == 1
+
+
+@pytest.mark.anyio
 async def test_health_reports_commit_and_repo(monkeypatch, tmp_path):
     commit_file(monkeypatch, tmp_path, f"{SHA}\n{REPO}\n")
     async with running(CFG, []) as base, httpx2.AsyncClient() as http:

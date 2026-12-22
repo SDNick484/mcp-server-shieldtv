@@ -70,7 +70,8 @@ one a tunnel that routes only the MCP path still reaches) answer before the Acce
 add ``commit`` (the SHA of the code installed) and ``repo`` (``owner/name``) from a COMMIT file,
 line 1 and 2, that install.sh writes beside the venv (``$PREFIX/COMMIT``, or MCP_COMMIT_FILE).
 It is read on every request; a field that is missing or doesn't check out is left out, and never
-changes the status.
+changes the status. ``health_check`` is not run on every request: these routes are open to anyone, so
+requests share one run of it, and its answer stands for ``HEALTH_CHECK_INTERVAL`` seconds.
 
 Stopping: OpenRC's supervise-daemon (every sibling's init script) stops a
 service with SIGTERM and SIGKILLs it 5 seconds later by default
@@ -156,6 +157,8 @@ def _clip(value: object, limit: int = LOG_VALUE_LIMIT) -> str:
 
 ACCESS_HEADER = "cf-access-jwt-assertion"
 HEALTH_PATH = "/healthz"
+# Seconds a health_check's answer stands. /healthz is answered before auth, and a check may ask a device.
+HEALTH_CHECK_INTERVAL = 5.0
 # The commit the installed code comes from, for the health body. install.sh writes $PREFIX/COMMIT
 # (line 1 the SHA, line 2 optionally owner/repo) beside $PREFIX/venv; this overrides where it is.
 COMMIT_FILE_ENV = "MCP_COMMIT_FILE"
@@ -949,6 +952,9 @@ class AccessMiddleware:
         self.verifier = verifier
         self.local_only = local_only
         self.health_check = health_check
+        self._health_lock = anyio.Lock()  # one health_check at a time
+        self._health_answer: tuple[int, dict[str, Any]] | None = None
+        self._health_until = 0.0  # time.monotonic() until which _health_answer stands
         self.health_paths = health_paths(mcp_path)
         self.automation_tiers = automation_tiers
 
@@ -1016,8 +1022,20 @@ class AccessMiddleware:
     async def _health(self) -> tuple[int, dict[str, Any]]:
         if self.health_check is None:
             return 200, {"status": "ok"}
+        async with self._health_lock:  # a request that arrives during a check waits here for its answer
+            if self._health_answer is None or time.monotonic() >= self._health_until:
+                # Stands if the check is cancelled (its caller went away), so that can't restart it at will.
+                self._health_answer = 503, {"status": "degraded", "error": "health check failed"}
+                try:
+                    self._health_answer = await self._checked(self.health_check)
+                finally:
+                    self._health_until = time.monotonic() + HEALTH_CHECK_INTERVAL
+            return self._health_answer
+
+    @staticmethod
+    async def _checked(health_check: HealthChecker) -> tuple[int, dict[str, Any]]:
         try:
-            res = await self.health_check()
+            res = await health_check()
         except Exception as exc:
             log.warning("Health check failed: %s", exc)
             return 503, {"status": "degraded", "error": "health check failed"}
