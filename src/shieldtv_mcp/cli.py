@@ -164,7 +164,12 @@ async def _cmd_pair(
         try:
             await remote.async_start_pairing()
             code = (await read_code("Enter the code shown on the TV: ")).strip().upper()
-            await remote.async_finish_pairing(code)
+            try:
+                await remote.async_finish_pairing(code)
+            except AttributeError as exc:
+                # The library reads the TV's certificate off the connection. Newer Python 3.14 releases drop it as
+                # soon as the connection closes, so a Shield that went away surfaces as this.
+                raise ConnectionClosed("the connection closed") from exc
             break
         except EOFError:
             # stdin isn't a terminal (e.g. launched from a tool or with < /dev/null).
