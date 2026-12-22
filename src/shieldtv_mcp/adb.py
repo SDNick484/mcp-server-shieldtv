@@ -28,7 +28,7 @@ from typing import Any, Literal
 
 from adb_shell.adb_device_async import AdbDeviceTcpAsync
 from adb_shell.auth.keygen import keygen
-from adb_shell.auth.sign_pythonrsa import PythonRSASigner
+from adb_shell.auth.sign_cryptography import CryptographySigner
 from adb_shell.exceptions import (
     AdbConnectionError,
     AdbTimeoutError,
@@ -36,6 +36,8 @@ from adb_shell.exceptions import (
     InvalidResponseError,
     TcpTimeoutException,
 )
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 from typing_extensions import TypedDict
 
 from . import identity
@@ -331,6 +333,30 @@ def ensure_adb_key(settings: Settings) -> bool:
     return True
 
 
+KEY_UNUSABLE = (
+    "The ADB key files (`adbkey` and `adbkey.pub` in the config directory) can't be used: one is missing, damaged, "
+    "or not an unencrypted RSA key. Delete both, then re-run `mcp-server-shieldtv adb-setup` and allow the prompt "
+    "on the TV."
+)
+
+
+def _load_signer(key_path: str) -> CryptographySigner:
+    """Sign ADB logins with the `cryptography` package (adb-shell's other signer runs on the archived `rsa`).
+
+    Reads `key_path` (an unencrypted PKCS8 PEM, which is what `keygen` writes) and `key_path + ".pub"`. Whatever
+    goes wrong, the person gets KEY_UNUSABLE and never the library's message.
+    """
+    try:
+        signer = CryptographySigner(key_path)
+    except (OSError, ValueError, TypeError, UnsupportedAlgorithm) as exc:
+        # OSError: a file is missing. ValueError: not PEM, or truncated. TypeError: encrypted. UnsupportedAlgorithm:
+        # a key type this build can't load.
+        raise ShieldError(KEY_UNUSABLE) from exc
+    if not isinstance(signer.rsa_key, RSAPrivateKey):  # an EC or Ed25519 PEM loads, but can't sign for ADB
+        raise ShieldError(KEY_UNUSABLE)
+    return signer
+
+
 def _signer_and_host(settings: Settings) -> tuple[Any, str]:
     if not settings.adb:
         raise ShieldError(
@@ -339,7 +365,7 @@ def _signer_and_host(settings: Settings) -> tuple[Any, str]:
         )
     if not settings.host or settings.adb_key_path is None or not settings.adb_key_path.exists():
         raise ShieldError("ADB key or Shield address missing. Re-run `mcp-server-shieldtv adb-setup`.")
-    return PythonRSASigner.FromRSAKeyPath(str(settings.adb_key_path)), settings.host
+    return _load_signer(str(settings.adb_key_path)), settings.host
 
 
 async def require_shield(settings: Settings, host: str) -> None:

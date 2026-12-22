@@ -45,8 +45,12 @@ explain the reasoning behind non-obvious changes instead of only making them.
 - `tests/`: `conftest.py` (`FakeRemote`, which mirrors the library's real data shapes, and the
   simulated-Shield fixtures `home`, `shield`, `paired`), `test_wire` (library vs simulator),
   `test_client`, `test_tools`, `test_resources`, `test_adb` (parsers fed real dumpsys output,
-  `FakeDevice`), `test_tooling`, `test_http_tools`, `test_stdio`. Async tests use anyio's
-  plugin, not pytest-asyncio.
+  `FakeDevice`, the signer), `test_adb_loopback` (the real `adb-shell` TCP transport against
+  `fake_adbd.py`, a minimal ADB daemon on 127.0.0.1; runs on every CI Python and is never skipped),
+  `test_tooling`, `test_http_tools`, `test_stdio`. Async tests use anyio's plugin, not pytest-asyncio.
+- ADB logins are signed with `cryptography` (`adb-shell`'s `CryptographySigner`), not its
+  `PythonRSASigner`, which runs on the archived `rsa` package. Keep it that way: only
+  `test_adb.py`'s parity test imports the old signer.
 
 ## Rules for changes
 

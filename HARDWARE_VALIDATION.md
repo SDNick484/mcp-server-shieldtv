@@ -187,6 +187,10 @@ for c in "getprop ro.product.model" "getprop ro.build.version.release" "getprop 
 adb shell pm list packages | grep -i sling               # S-LIVE-TV-PACKAGES, if Sling is installed
 ```
 
+After upgrading to the version that signs ADB logins with `cryptography` (instead of the `rsa` package), the first
+ADB command above (`get_now_playing`) must work with the existing `adbkey`, and no "Allow USB debugging?" prompt
+may appear on the TV. A prompt means the new signer's signature differed from the old one's: stop and report it.
+
 Confirms: **S-LIVE-TV-PACKAGES** (if Sling is installed); provides fixtures for the proposals.
 
 ## 7. Unpaired on the TV, then re-paired while the server runs
