@@ -14,6 +14,7 @@
 ### Security
 
 - The Shield is now recognized by its certificate's fingerprint, saved by `pair` as `cert_sha256`, instead of by the MAC address in it. A new address is adopted only when the device there shows the same certificate, and each ADB connection first checks that the device at the address is the paired Shield. A pairing from an older version gets its fingerprint at the next successful connect (or from `adb-setup`); until then the ADB tools refuse. `doctor` checks it too.
+- Raised the dependency floors past known advisories: `zeroconf>=0.149.16` (five mDNS parser and cache advisories, fixed by 0.149.16), `pyjwt[crypto]>=2.15.0` (GHSA-42vr-xj54-vc7v, a `RecursionError` in the Cloudflare Access key lookup), and `androidtvremote2>=0.3.3` (connect and reconnect cleanup fixes).
 
 ### Changed
 
