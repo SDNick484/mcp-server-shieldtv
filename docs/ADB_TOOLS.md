@@ -33,14 +33,11 @@ turned up three gaps.
    `{"read": true, "reboot": true}` so existing configs don't change. A tool that isn't
    enabled isn't registered at all, so it never appears in `tools/list` and the model can't
    call it.
-2. **The device on the other end isn't verified.** ADB over TCP authenticates *us* to the
-   Shield, not the Shield to us. If the Shield's DHCP address goes to another Android device
-   that also has network debugging on and trusts our key, that's unlikely but possible, and the
-   tools would read or reboot the wrong device. The remote protocol now checks the MAC in the
-   Shield's certificate (S-CERT-MAC). *Proposal:* `adb-setup` saves `getprop ro.serialno`, and
-   every ADB call first runs that constant and refuses on a mismatch, at the cost of one extra
-   round trip. It's an assumption to confirm: does `ro.serialno` stay stable across reboots and
-   updates?
+2. **The device on the other end is verified next to ADB, not by it.** ADB over TCP
+   authenticates *us* to the Shield, not the Shield to us. So every ADB connection is preceded
+   by a check that the device at that address shows the certificate saved at pairing
+   (`adb.require_shield`, S-CERT-STABLE). The check and ADB are two connections, so a device
+   that takes over the Shield's own IP address is not fully ruled out.
 3. **Output size is unbounded.** `dumpsys input` on a device with many input devices is large,
    and the parsers hold all of it. *Proposal:* cap what's read at 1 MB and say so when the cap
    cuts something.
@@ -55,7 +52,7 @@ a real Shield (`tests/fixtures/adb/<command>.txt`), the same way `test_adb.py` f
 
 | Tool | Constant command | Returns | Why the model needs it | Assumption to confirm |
 | --- | --- | --- | --- | --- |
-| `get_device_info` | `getprop ro.product.model; getprop ro.build.version.release; getprop ro.build.display.id; getprop ro.serialno` | model, Android version, Shield Experience build, serial | "Is my Shield up to date?" Also feeds gap 2 | S-GETPROP-KEYS: these four properties exist on a Shield |
+| `get_device_info` | `getprop ro.product.model; getprop ro.build.version.release; getprop ro.build.display.id; getprop ro.serialno` | model, Android version, Shield Experience build, serial | "Is my Shield up to date?" | S-GETPROP-KEYS: these four properties exist on a Shield |
 | `get_installed_apps` | `pm list packages -3` | third-party package names | Shows which apps can be added to `apps` in config.json (today: open the app, then read `current_app_package`) | S-PM-LIST: output is `package:<name>` lines |
 | `get_storage` | `df -k /data` | total, used, free (bytes) | "Why won't this app update?" | S-DF-FORMAT: busybox/toybox `df -k` column layout |
 | `get_hdmi_status` | `dumpsys hdmi_control` | CEC enabled, active source, devices on the bus (logical address, name, vendor) | "Why is there no picture/sound?", the receiver/TV side of a movie-night setup | S-HDMI-DUMPSYS: the section names and fields (varies by Android version; low confidence) |

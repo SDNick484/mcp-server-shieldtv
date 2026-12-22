@@ -33,6 +33,7 @@ from typing import Any
 
 from androidtvremote2 import AndroidTVRemote, CannotConnect, ConnectionClosed, InvalidAuth
 
+from . import identity
 from .assumptions import ASSUMPTIONS, unverified
 from .client import check_credentials
 from .config import CLIENT_NAME, Settings, config_dir
@@ -198,6 +199,22 @@ async def run_doctor(
             )
         )
         return report
+    if s.cert_sha256:
+        try:
+            same = await identity.read_fingerprint(s, s.host, timeout) == s.cert_sha256
+        except (OSError, TimeoutError) as exc:
+            report.checks.append(Check("identity", False, f"couldn't read its certificate: {exc}", ""))
+            return report
+        if not same:
+            report.checks.append(
+                Check(
+                    "identity",
+                    False,
+                    f"{s.host} says it is {name}, but its certificate isn't the one saved at pairing",
+                    _hint("identity", "Another device may be at this address. If the Shield was reset, re-run `pair`"),
+                )
+            )
+            return report
     report.checks.append(Check("identity", True, f"{name}, MAC {mac}"))
 
     # Session: our certificate is accepted and the Shield reports its state.

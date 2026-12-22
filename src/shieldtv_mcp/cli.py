@@ -25,7 +25,7 @@ from androidtvremote2 import (
     InvalidAuth,
 )
 
-from . import __version__, remote
+from . import __version__, identity, remote
 from .client import check_credentials
 from .config import (
     CLIENT_NAME,
@@ -164,7 +164,12 @@ async def _cmd_pair(
         try:
             await remote.async_start_pairing()
             code = (await read_code("Enter the code shown on the TV: ")).strip().upper()
-            await remote.async_finish_pairing(code)
+            try:
+                await remote.async_finish_pairing(code)
+            except AttributeError as exc:
+                # The library reads the TV's certificate off the connection. Newer Python 3.14 releases drop it as
+                # soon as the connection closes, so a Shield that went away surfaces as this.
+                raise ConnectionClosed("the connection closed") from exc
             break
         except EOFError:
             # stdin isn't a terminal (e.g. launched from a tool or with < /dev/null).
@@ -195,12 +200,13 @@ async def _cmd_pair(
         info = remote.device_info
         model = f"{info['manufacturer']} {info['model']}" if info else "unknown device"
         print(f"Paired and connected: {model}")
+        fingerprint = await identity.read_fingerprint(settings, host)
     except (TimeoutError, CannotConnect, InvalidAuth, ConnectionClosed, OSError) as exc:
         print(f"Paired, but the verification connect failed: {exc or type(exc).__name__}", file=sys.stderr)
         return 1
     finally:
         remote.disconnect()
-    save_config(host=host, name=name, mac=mac)
+    save_config(host=host, name=name, mac=mac, cert_sha256=fingerprint)
     print(f"Saved {name} at {host} (MAC {mac}). Credentials are in {config_dir()} (keep them private).")
     return 0
 
@@ -235,6 +241,14 @@ async def _cmd_adb_setup() -> int:
         f'Connecting to {settings.host}:5555. If the TV asks "Allow USB debugging?", tick '
         '"Always allow from this computer" and choose Allow (waiting up to 60s).'
     )
+    if settings.cert_sha256 is None:  # paired by a version that didn't save it
+        try:
+            settings = dataclasses.replace(
+                settings, cert_sha256=await identity.read_fingerprint(settings, settings.host)
+            )
+        except (OSError, TimeoutError) as exc:
+            print(f"Can't reach {settings.host}: {exc}\nIs the Shield on and paired?", file=sys.stderr)
+            return 1
     try:
         text = await run_command(dataclasses.replace(settings, adb=True), NOW_PLAYING_COMMAND, auth_timeout_s=60.0)
     except ShieldError as exc:
@@ -244,7 +258,7 @@ async def _cmd_adb_setup() -> int:
             file=sys.stderr,
         )
         return 1
-    save_config(adb=True)
+    save_config(adb=True, cert_sha256=settings.cert_sha256)
     playing = now_playing(text, settings.app_name_for)
     print(f'ADB works. Now playing: {playing["title"] or "nothing"} ({playing["state"]}). Saved "adb": true.')
     return 0
@@ -294,6 +308,7 @@ async def _cmd_simulate(args: argparse.Namespace) -> int:
     save_config(port=shield.remote_port, pairing_port=shield.pairing_port)
     if args.paired:
         from androidtvremote2.certificate_generator import generate_selfsigned_cert
+        from cryptography.hazmat.primitives import hashes
 
         settings = load_settings()
         if check_credentials(settings) is not None or not settings.cert_path.exists():
@@ -302,7 +317,8 @@ async def _cmd_simulate(args: argparse.Namespace) -> int:
             settings.key_path.write_bytes(key)
             lock_down_credentials(settings)
         shield.pair_with(settings.cert_path.read_bytes())
-        save_config(host=args.host, name=shield.name, mac=shield.mac)
+        fingerprint = shield.server_cert.fingerprint(hashes.SHA256()).hex()
+        save_config(host=args.host, name=shield.name, mac=shield.mac, cert_sha256=fingerprint)
     print(f"Simulated {shield.name} (MAC {shield.mac}) on {args.host}:")
     print(f"  remote port {shield.remote_port}, pairing port {shield.pairing_port} (saved in {home}/config.json)")
     print("It implements the protocol as androidtvremote2 speaks it; see assumptions.py for what is unconfirmed.\n")

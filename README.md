@@ -76,8 +76,8 @@ mcp-server-shieldtv pair                # finds the Shield, or: pair --host 192.
 A code appears on the TV; type it into the terminal. A typo, a rejected code or Cancel on
 the TV starts over with a new code (three tries). Pairing generates a client certificate
 and key under `~/.config/mcp-server-shieldtv/` (override with `SHIELDTV_CONFIG_DIR`) and
-saves the Shield's address, name and MAC in `config.json`. The MAC is how the server finds
-the Shield again if its address changes. Unusable old credentials are set aside
+saves the Shield's address, name, MAC and certificate fingerprint in `config.json`. The
+fingerprint is how the server recognizes the Shield if its address changes. Unusable old credentials are set aside
 (`cert.pem.broken`) and replaced. A running server notices a new pairing and reconnects
 with it; it doesn't need a restart.
 
@@ -282,6 +282,7 @@ Shield; note that `pair` also saves its host as the default in `config.json`).
 |---|---|
 | `host` | The Shield's address, saved by `pair` (and updated if the Shield moves) |
 | `name`, `mac` | The Shield's name and MAC, read from its certificate by `pair` |
+| `cert_sha256` | The SHA-256 fingerprint of that certificate: how the Shield is recognized |
 | `apps` | Extra or overriding app names for `launch_app` (see below) |
 | `adb` | `true` once `adb-setup` succeeds; enables the ADB tools |
 | `port`, `pairing_port` | `6466` and `6467`; other values are for the simulator |
@@ -434,6 +435,11 @@ app, the app usually still opens, but its own scheme (if it has one) avoids the 
   constant commands (`dumpsys media_session`, `dumpsys bluetooth_manager`, `dumpsys input`,
   `getprop sys.boot_completed`, `/proc/uptime`), plus ADB's own reboot service. Code that
   tries any other command is refused, so nothing the model writes reaches the Shield's shell.
+- **ADB only connects to the paired Shield.** Before each ADB connection the server checks that
+  the device at the saved address shows the certificate saved at pairing. ADB over TCP itself
+  never proves which device answered, so a device that takes over the Shield's own IP address
+  is not fully ruled out: give the Shield a DHCP reservation, and leave ADB off if you don't
+  use its tools.
 - **`reboot_shield` is the only tool marked destructive**: it interrupts playback, so it is `costly` and
   asks you to confirm first (see [Costly tools](#costly-tools)).
 - **Credentials are private** (`0600`) and never logged. Logs go to stderr because stdout
@@ -451,8 +457,10 @@ app, the app usually still opens, but its own scheme (if it has one) avoids the 
 - **While disconnected, `get_status` still shows the last known values**, marked
   `stale: true`, with `as_of` (when they arrived) and `error` (why it isn't reachable).
 - **If the Shield moves to another address** (DHCP), after 60 s unreachable the server looks
-  for it over mDNS and checks each candidate's certificate for the MAC that `pair` saved. Only
-  an exact match is adopted, and saved to `config.json`. Any other device is never guessed at.
+  for it over mDNS and compares each candidate's certificate with the fingerprint `pair` saved.
+  Only the same certificate is adopted, and the new address saved to `config.json`. A matching
+  name or MAC is not enough, and any other device is never guessed at. A pairing made by an
+  older version has no fingerprint; the server saves it at the next successful connect.
 - **If the Shield stops trusting the certificate** (unpaired on the TV, factory reset), the
   error says to re-run `pair`, and the running server picks up the new pairing by itself.
 - Volume keys act on whatever the Shield is configured to control (the Shield itself, HDMI-CEC,
@@ -581,6 +589,7 @@ it and nothing has confirmed it.
 | `S-REMOTE-HANDSHAKE` | high | hardware-verified |
 | `S-TLS-REJECT` | medium | simulator-only |
 | `S-CERT-MAC` | medium | simulator-only |
+| `S-CERT-STABLE` | medium | simulator-only |
 | `S-MDNS` | high | simulator-only |
 | `S-RECONNECT` | high | hardware-verified |
 | `S-SLEEP-CONNECTION` | medium | simulator-only |

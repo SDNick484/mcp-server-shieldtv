@@ -153,6 +153,12 @@ class FakeShield:
         self.server_cert = cert
         return str(d / "server.pem"), str(d / "server.key")
 
+    def same_certificate_as(self, other: FakeShield) -> None:
+        """Be the same device as `other` (at another address, say): its certificate and key, not just its MAC."""
+        for mine, theirs in ((self._cert_path, other._cert_path), (self._key_path, other._key_path)):
+            Path(mine).write_bytes(Path(theirs).read_bytes())
+        self.server_cert = other.server_cert
+
     def _tls(self, trust: list[bytes]) -> ssl.SSLContext:
         """A server context that requires a client certificate from `trust`.
         Built per connection, so pairing a client takes effect at once. With

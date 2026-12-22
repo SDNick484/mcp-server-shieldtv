@@ -269,9 +269,27 @@ class FakeClock:
         self.now += seconds
 
 
+SHIELD_CERT = "ab" * 32
+
+
 @pytest.fixture
-def adb_settings(settings, config_dir):
-    s = dataclasses.replace(settings, adb=True)
+def seen_at(monkeypatch) -> dict[str, str | Exception]:
+    """The certificate fingerprint each address shows (or why it can't be read)."""
+    shown: dict[str, str | Exception] = {"192.0.2.10": SHIELD_CERT}
+
+    async def read(settings, host, timeout=5.0):
+        got = shown[host]
+        if isinstance(got, Exception):
+            raise got
+        return got
+
+    monkeypatch.setattr(adb.identity, "read_fingerprint", read)
+    return shown
+
+
+@pytest.fixture
+def adb_settings(settings, config_dir, seen_at):
+    s = dataclasses.replace(settings, adb=True, cert_sha256=SHIELD_CERT)
     adb.ensure_adb_key(s)
     return s
 
@@ -305,6 +323,30 @@ async def test_adb_failures_are_tool_errors(adb_settings, error, message):
     with pytest.raises(ShieldError, match=message):
         await read_now_playing(adb_settings, device_factory=device.build)
     assert device.commands == [] and device.closed
+
+
+@pytest.mark.parametrize(
+    ("shown", "message"),
+    [
+        ("cd" * 32, "isn't the paired Shield"),
+        (ConnectionRefusedError("no"), "Couldn't reach the Shield to check its certificate"),
+        (TimeoutError(), "Couldn't reach the Shield to check its certificate"),
+    ],
+)
+async def test_adb_connects_only_to_the_paired_shield(adb_settings, seen_at, shown, message):
+    seen_at["192.0.2.10"] = shown
+    device = FakeDevice(dump(YOUTUBE_PLAYING))
+    for call in (read_now_playing, read_remotes, reboot_and_check):
+        with pytest.raises(ShieldError, match=message):
+            await call(adb_settings, device_factory=device.build)
+    assert device.built_with == () and device.commands == [] and not device.rebooted
+
+
+async def test_adb_needs_a_saved_certificate(adb_settings):
+    device = FakeDevice(dump(YOUTUBE_PLAYING))
+    with pytest.raises(ShieldError, match="certificate isn't saved yet"):
+        await read_now_playing(dataclasses.replace(adb_settings, cert_sha256=None), device_factory=device.build)
+    assert device.built_with == ()
 
 
 async def test_only_fixed_commands_reach_a_shell(adb_settings):
