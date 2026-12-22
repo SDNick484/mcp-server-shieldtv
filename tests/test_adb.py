@@ -6,6 +6,8 @@ from __future__ import annotations
 import dataclasses
 
 import pytest
+from adb_shell.auth.keygen import keygen
+from adb_shell.auth.sign_cryptography import CryptographySigner
 from adb_shell.exceptions import DeviceAuthError, TcpTimeoutException
 
 from shieldtv_mcp import adb
@@ -301,6 +303,82 @@ async def test_reads_with_the_one_fixed_command(adb_settings):
     assert device.built_with == ("192.0.2.10", 5555)
     assert device.commands == [NOW_PLAYING_COMMAND]
     assert device.closed
+
+
+def as_bytes(public_key: str | bytes) -> bytes:
+    return public_key.encode() if isinstance(public_key, str) else public_key
+
+
+def test_cryptography_signer_matches_the_rsa_signer(tmp_path):
+    """The swap from `rsa` to `cryptography` must not change what the Shield sees.
+
+    This is the one place the old signer (PythonRSASigner, built on the archived `rsa` package) is still
+    imported: it is the reference the new one is held to. Both sign a PKCS#1 v1.5 SHA-1 over the 20-byte token,
+    which is deterministic, so a key the Shield already trusts has to give the same bytes.
+    """
+    from adb_shell.auth.sign_pythonrsa import PythonRSASigner
+
+    key = tmp_path / "adbkey"
+    keygen(str(key))
+    token = bytes(range(20))
+    old = PythonRSASigner.FromRSAKeyPath(str(key))
+    new = CryptographySigner(str(key))
+    # The old one hands back text and the new one bytes; adb-shell encodes text before sending it.
+    assert as_bytes(new.GetPublicKey()) == as_bytes(old.GetPublicKey())
+    assert new.Sign(token) == old.Sign(token)
+
+
+def damage_key(key, how: str) -> None:
+    """Break the ADB key files in one of the ways a real config directory can end up."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec, rsa
+
+    pub = key.with_name(key.name + ".pub")
+    if how == "truncated":
+        key.write_bytes(key.read_bytes()[:120])
+    elif how == "empty":
+        key.write_bytes(b"")
+    elif how == "not-pem":
+        key.write_bytes(b"this is not a key\n")
+    elif how == "encrypted":
+        private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        key.write_bytes(
+            private.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.BestAvailableEncryption(b"secret"),
+            )
+        )
+    elif how == "not-rsa":
+        private = ec.generate_private_key(ec.SECP256R1())
+        key.write_bytes(
+            private.private_bytes(
+                serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+            )
+        )
+    elif how == "no-pub":
+        pub.unlink()
+    elif how == "no-private":
+        key.unlink()
+    else:
+        raise AssertionError(how)
+
+
+@pytest.mark.parametrize("how", ["truncated", "empty", "not-pem", "encrypted", "not-rsa", "no-pub", "no-private"])
+async def test_an_unloadable_key_says_to_run_adb_setup_again(adb_settings, how):
+    key = adb_settings.adb_key_path
+    secret_pem = key.read_bytes().splitlines()[1].decode()  # a line of real key material
+    damage_key(key, how)
+    # With no private key file the config check answers first, with its own message and the same advice.
+    expected = "adb-setup" if how == "no-private" else adb.KEY_UNUSABLE
+    with pytest.raises(ShieldError) as caught:
+        await read_now_playing(adb_settings, device_factory=FakeDevice().build)
+    text = str(caught.value)
+    assert expected in text and "adb-setup" in text
+    assert secret_pem not in text and "BEGIN" not in text
+    # Nothing from the library, which says things like "Could not deserialize key data" or names a path.
+    for leak in ("deserialize", "PEM", "cryptography", "Errno", str(key.parent)):
+        assert leak not in text, leak
 
 
 def test_adb_key_is_private(adb_settings):

@@ -13,6 +13,7 @@
 
 ### Security
 
+- ADB logins no longer run the archived `rsa` package: they are signed with `cryptography` (already a dependency through `pyjwt[crypto]`). `rsa` and `pyasn1` stay installed as `adb-shell`'s own requirements, but this server no longer imports them. Existing keys load unchanged.
 - The Shield is now recognized by its certificate's fingerprint, saved by `pair` as `cert_sha256`, instead of by the MAC address in it. A new address is adopted only when the device there shows the same certificate, and each ADB connection first checks that the device at the address is the paired Shield. A pairing from an older version gets its fingerprint at the next successful connect (or from `adb-setup`); until then the ADB tools refuse. `doctor` checks it too.
 - Raised the dependency floors past known advisories: `zeroconf>=0.149.16` (five mDNS parser and cache advisories, fixed by 0.149.16), `pyjwt[crypto]>=2.15.0` (GHSA-42vr-xj54-vc7v, a `RecursionError` in the Cloudflare Access key lookup), and `androidtvremote2>=0.3.3` (connect and reconnect cleanup fixes).
 
@@ -22,6 +23,8 @@
 - **Behavior change:** a Cloudflare Access service token now gets 403 unless its client ID is in `MCP_ALLOWED_SERVICE_TOKENS`, and an admitted token gets only the tiers in `MCP_AUTOMATION_TIERS` (default `read,power-off`). People's logins are unaffected, except that `shield_reboot` now asks first.
 
 - `shield_send_key` caps `VOLUME_UP` at 20 presses in any 5 minutes, counted across calls. The key reaches the TV or receiver over HDMI-CEC, which can't report the level, so the receiver's and TV's own `max_volume` never saw these presses. Over the limit, the call is refused whole and points to the receiver's or TV's own volume tool. Volume down and mute are never limited. `"volume_up_limit"` in `config.json` or `SHIELDTV_VOLUME_UP_LIMIT` lowers the cap (1-20). Uses the shared `WindowLimit` (shared `ratelimit.py` synced).
+
+- ADB logins are signed with `adb-shell`'s `CryptographySigner` instead of `PythonRSASigner` (the same signature for the same key, proven by a parity test). An ADB key that can't be loaded (missing, truncated, not PEM, encrypted, or not RSA) now gives an error that says to delete both key files and re-run `adb-setup`, instead of an unhandled exception. New `tests/test_adb_loopback.py` runs the real `adb-shell` TCP transport against a small fake ADB daemon on loopback, on every Python in the CI matrix.
 
 ### Fixed
 
