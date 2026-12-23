@@ -58,7 +58,7 @@ explain the reasoning behind non-obvious changes instead of only making them.
   and apps are allow-lists; widen them deliberately and update README and tests together.
   ADB is touched only in `adb.py`, and only with the constants in `COMMANDS` (`run_command`
   refuses anything else); no tool argument may ever reach a shell command
-  (`test_adb_tools_take_no_arguments` guards this). `reboot_shield` is the one tool with
+  (`test_adb_tools_take_no_arguments` guards this). `shield_reboot` is the one tool with
   `destructive_hint=True`.
 - Raise `ShieldError` (a `ToolError`) for anything the model or user can act on. Other
   exceptions reach the model only as "Error executing tool".
@@ -82,9 +82,9 @@ explain the reasoning behind non-obvious changes instead of only making them.
 ## Status
 
 Everything added on the `hardware-free` branch is simulator-only until HARDWARE_VALIDATION.md
-is run. Verified on a real Shield (remote service 7.00, 2026-10): pair, `get_status`, keys,
-`launch_app`, `set_power` (`SLEEP` reports `standby` at once; any key, not just
-`WAKEUP`, wakes it), `adb-setup`, `get_now_playing` and `get_remotes`.
+is run. Verified on a real Shield (remote service 7.00, 2026-10): pair, `shield_get_status`, keys,
+`shield_launch_app`, `shield_set_power` (`SLEEP` reports `standby` at once; any key, not just
+`WAKEUP`, wakes it), `adb-setup`, `shield_get_now_playing` and `shield_get_remotes`.
 
 Hardware facts the code depends on (the library hides them):
 - `market://launch?id=<pkg>` (what a bare package becomes) is rejected: the Shield sends
@@ -108,7 +108,7 @@ Hardware facts the code depends on (the library hides them):
   activity. `svc bluetooth disable` from ADB is silently ignored on this build. After the
   reboot command, ADB and the remote service were back in 33-38s. The Harmony hub doesn't
   reconnect on its own after a reboot (it stayed disconnected 2+ minutes, then reconnected
-  and worked when a button was pressed), so `reboot_shield` doesn't wait for it, and
+  and worked when a button was pressed), so `shield_reboot` doesn't wait for it, and
   mInputDevices may not list it (paired input devices come from `HID_HOST=100` in the
   Metadata section instead).
 - Volume behind HDMI-CEC arrives with `max == 0`; it is reported as `None`. In standby the

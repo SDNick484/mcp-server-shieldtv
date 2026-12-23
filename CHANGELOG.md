@@ -29,6 +29,8 @@
 ### Fixed
 
 - `pair` says it lost the Shield, instead of crashing, when the Shield goes away while the code is being typed on Python 3.14.11.
+- The docs use the tools' real names (`shield_get_status`, `shield_reboot`, ...). The documented `call` commands failed with
+  "Unknown tool", and the README tool table listed names that do not exist. A test now checks both.
 
 ## [0.1.0]
 

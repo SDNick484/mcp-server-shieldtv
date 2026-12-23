@@ -7,7 +7,7 @@ Android TV Remote protocol v2 (the same protocol the Google TV phone app uses). 
 MCP client such as Claude press remote keys, launch apps, wake or sleep the Shield, and
 read its power state and foreground app.
 
-> **Status.** Pairing, `get_status`, keys, `launch_app`, `set_power` and the ADB tools were
+> **Status.** Pairing, `shield_get_status`, keys, `shield_launch_app`, `shield_set_power` and the ADB tools were
 > verified on a real Shield (remote service 7.00) in 2026-10. The features added since
 > (pairing retries, reconnect and rediscovery hardening, dry run, `doctor`, resources and
 > prompts, HTTP, the Alpine service) are **verified against the simulator only**, a
@@ -31,8 +31,8 @@ This is not an official NVIDIA project, and NVIDIA publishes no MCP server for t
 | Good for | D-pad, media keys, app launch, power/app state | Deep device inspection |
 | Risk if exposed to an LLM | Bounded: it can only press keys | High: `adb shell` is arbitrary code execution |
 
-Three optional ADB tools do what the remote protocol can't: `get_now_playing`,
-`get_remotes` and `reboot_shield`. They are off until you run `adb-setup`, and they run
+Three optional ADB tools do what the remote protocol can't: `shield_get_now_playing`,
+`shield_get_remotes` and `shield_reboot`. They are off until you run `adb-setup`, and they run
 only fixed commands; the server never exposes a raw shell (see
 [ADB tools](#adb-tools-optional)).
 
@@ -121,24 +121,24 @@ files and sets `"adb": true` in `config.json`. **The ADB key grants a shell on t
 guard it more carefully than the pairing files.** To revoke it, use Developer options >
 Revoke USB debugging authorizations.
 
-**`get_now_playing`** reports, checked on a real Shield: the app, title, subtitle (the artist for music,
+**`shield_get_now_playing`** reports, checked on a real Shield: the app, title, subtitle (the artist for music,
 the channel for live TV), play state, and position. Live TV (YouTube TV, Sling) reports no
 position, since its "position" is an offset into the stream. Music played from YouTube Music
 shows up as the YouTube app. Duration and album aren't available this way. A title that
 contains ", " can rarely split wrong (the system prints title and artist joined by ", ").
 
-**`get_remotes`** lists Bluetooth remotes (a Harmony hub shows up as "Harmony Keyboard")
+**`shield_get_remotes`** lists Bluetooth remotes (a Harmony hub shows up as "Harmony Keyboard")
 (every paired input device, even ones that haven't connected since the Shield started)
 as `working`, `disconnected` (normal when not in use), or `stuck`: Bluetooth says it is
 connected, but Android never created its input device, so its buttons do nothing. This
 happened to both remotes on a real Shield after a reboot. The fix for a Harmony hub is to
 press Off and start the activity again.
 
-**`reboot_shield`** notes which remotes work, restarts the Shield, and waits until it has
+**`shield_reboot`** notes which remotes work, restarts the Shield, and waits until it has
 booted (about 35 seconds on a real Shield) plus 20 seconds for remotes that reconnect on
 their own. It reports any remote that came back stuck, with the fix, and any that worked
 before but hasn't reconnected yet. A Harmony hub doesn't reconnect until a button is
-pressed, so expect it to be listed that way; if it then does nothing, `get_remotes` says
+pressed, so expect it to be listed that way; if it then does nothing, `shield_get_remotes` says
 whether it's stuck. The whole call takes about a minute. It is marked destructive, so MCP
 clients ask before running it.
 
@@ -283,7 +283,7 @@ Shield; note that `pair` also saves its host as the default in `config.json`).
 | `host` | The Shield's address, saved by `pair` (and updated if the Shield moves) |
 | `name`, `mac` | The Shield's name and MAC, read from its certificate by `pair` |
 | `cert_sha256` | The SHA-256 fingerprint of that certificate: how the Shield is recognized |
-| `apps` | Extra or overriding app names for `launch_app` (see below) |
+| `apps` | Extra or overriding app names for `shield_launch_app` (see below) |
 | `adb` | `true` once `adb-setup` succeeds; enables the ADB tools |
 | `port`, `pairing_port` | `6466` and `6467`; other values are for the simulator |
 
@@ -297,17 +297,17 @@ When the host is set in more than one place, the most specific wins: `pair --hos
 
 | Tool | What it does |
 |---|---|
-| `get_status` | Reachability, power (`on`/`standby`), foreground app, volume (`null` when not reported), device info; while unreachable, `stale: true` with `as_of` and `error` |
-| `list_apps` | The app names `launch_app` accepts |
-| `send_key` | Press an allow-listed remote key, optionally repeated 1-10 times (see below) |
-| `launch_app` | Launch an allow-listed app by friendly name, and confirm it reached the foreground |
-| `set_power` | Wake (`on`) or sleep (`off`) using `WAKEUP`/`SLEEP`, not the `POWER` toggle |
-| `get_now_playing` | App, title, subtitle (artist or channel), play state and position. Needs `adb-setup` |
-| `get_remotes` | Each Bluetooth remote and whether it works, with a fix for stuck ones. Needs `adb-setup` |
-| `reboot_shield` | Restart the Shield, wait until it's back, then check the remotes. Needs `adb-setup` |
+| `shield_get_status` | Reachability, power (`on`/`standby`), foreground app, volume (`null` when not reported), device info; while unreachable, `stale: true` with `as_of` and `error` |
+| `shield_list_apps` | The app names `shield_launch_app` accepts |
+| `shield_send_key` | Press an allow-listed remote key, optionally repeated 1-10 times (see below) |
+| `shield_launch_app` | Launch an allow-listed app by friendly name, and confirm it reached the foreground |
+| `shield_set_power` | Wake (`on`) or sleep (`off`) using `WAKEUP`/`SLEEP`, not the `POWER` toggle |
+| `shield_get_now_playing` | App, title, subtitle (artist or channel), play state and position. Needs `adb-setup` |
+| `shield_get_remotes` | Each Bluetooth remote and whether it works, with a fix for stuck ones. Needs `adb-setup` |
+| `shield_reboot` | Restart the Shield, wait until it's back, then check the remotes. Needs `adb-setup` |
 
 Every tool returns structured content with a published output schema. The actions
-(`send_key`, `launch_app`, `set_power`, and `reboot_shield`'s first fields) return the same
+(`shield_send_key`, `shield_launch_app`, `shield_set_power`, and `shield_reboot`'s first fields) return the same
 **ActionResult** shape as the sibling servers:
 
 ```json
@@ -316,7 +316,7 @@ Every tool returns structured content with a published output schema. The action
  "sent": ["app_link https://www.netflix.com/title"], "warnings": []}
 ```
 
-`outcome` is `done`, `unchanged` (e.g. `set_power off` while already in standby: nothing is
+`outcome` is `done`, `unchanged` (e.g. `shield_set_power off` while already in standby: nothing is
 sent) or `dry_run`. Failures are MCP errors with a sentence that says what to do.
 
 **Dry run** (`serve --dry-run`, `call --dry-run` or `SHIELDTV_DRY_RUN=1`) reads the Shield and
@@ -325,15 +325,15 @@ validates every call as usual, but sends nothing; results say what would have be
 **Volume up is capped: at most 20 `VOLUME_UP` presses in any 5 minutes**, counted across calls. The
 key reaches the TV or receiver over HDMI-CEC, which can't report the level back, so every press is one
 step louder; the receiver's and TV's own servers cap a level they are set to (`max_volume`), but not
-presses. Over the limit, `send_key` refuses the whole call and points to those servers' volume tools.
+presses. Over the limit, `shield_send_key` refuses the whole call and points to those servers' volume tools.
 Volume down and mute are never limited. `"volume_up_limit"` in `config.json` or
 `SHIELDTV_VOLUME_UP_LIMIT` lowers the cap (1-20).
 
 ### Costly tools
 
-Every tool has an authorization tier: `read` (`get_status`, `list_apps`, `get_now_playing`,
-`get_remotes`), `power-off` (`set_power` with `off`), `everyday` (`send_key`, `launch_app`,
-`set_power` with `on`) or `costly`. The one costly tool is **`reboot_shield`**: it stops playback
+Every tool has an authorization tier: `read` (`shield_get_status`, `shield_list_apps`, `shield_get_now_playing`,
+`shield_get_remotes`), `power-off` (`shield_set_power` with `off`), `everyday` (`shield_send_key`, `shield_launch_app`,
+`shield_set_power` with `on`) or `costly`. The one costly tool is **`shield_reboot`**: it stops playback
 and the Shield is unreachable for about 40 seconds, so it asks you to confirm in a prompt the
 model can't answer, and runs once per yes. Where the app can't show the prompt (today, everything
 but the Claude Code CLI) it refuses and says so; an automated caller never gets it.
@@ -345,15 +345,15 @@ them sends nothing to the Shield.
 
 | Resource | What it holds |
 |---|---|
-| `shieldtv://apps` | The apps `launch_app` accepts: link, package, and whether each is a default or from `config.json` |
-| `shieldtv://keys` | The keys `send_key` accepts, and the ones left out on purpose, with why |
+| `shieldtv://apps` | The apps `shield_launch_app` accepts: link, package, and whether each is a default or from `config.json` |
+| `shieldtv://keys` | The keys `shield_send_key` accepts, and the ones left out on purpose, with why |
 
 Prompts are workflows you pick (in Claude Code: `/mcp__shieldtv__watch netflix`).
 
 | Prompt | Arguments | Does |
 |---|---|---|
 | `watch` | `app`, `what` | Wakes the Shield, opens the app, navigates with the D-pad while asking you what's on screen |
-| `remotes_not_working` | | Runs `get_remotes` and repeats its advice; doesn't reboot unless you ask |
+| `remotes_not_working` | | Runs `shield_get_remotes` and repeats its advice; doesn't reboot unless you ask |
 
 ### Movie night across servers
 
@@ -362,10 +362,10 @@ connected composes them. With all four connected, *"movie night in the theater: 
 Shield, receiver in Dolby Surround at 45"* becomes (tool names as of these versions):
 
 ```
-harmony.start_activity   activity="Watch Shield"          # TV and receiver on, inputs switched
-shieldtv.launch_app      app="plex"
-onkyo.set_listening_mode receiver="Theater" mode="dolby-surround"
-onkyo.set_volume         receiver="Theater" level=45      # capped server-side if above the cap
+harmony_start_activity    activity="Watch Shield"          # TV and receiver on, inputs switched
+shield_launch_app         app="plex"
+onkyo_set_listening_mode  receiver="Theater" mode="dolby-surround"
+onkyo_set_volume          receiver="Theater" level=45      # capped server-side if above the cap
 ```
 
 What makes this safe to hand to a model is that limits live in each server, not in the
@@ -385,7 +385,7 @@ Default apps, each checked on a real Shield: `youtube`, `youtube-tv`, `netflix`,
 Apps launch through **deep links**: https links, or an app's own scheme (`plex://`,
 `spotify:`) where the https link would go to a browser instead. On the Shield (remote service 7.x), a bare
 package name is sent as `market://launch?id=<package>`, which the Shield rejects and then
-drops the connection. `launch_app` waits for the app to reach the foreground (up to 10s)
+drops the connection. `shield_launch_app` waits for the app to reach the foreground (up to 10s)
 and returns an error that says what happened if it doesn't: the request was rejected, or it
 was accepted but nothing opened (the app isn't installed, or no app handles the link; the
 TV shows "You don't have an app that can do this").
@@ -405,12 +405,12 @@ Edit `~/.config/mcp-server-shieldtv/config.json`:
 ```
 
 An entry is either a link, or `{ "link", "package" }`. Adding the package is recommended:
-`launch_app` then confirms that exact app opened, and `get_status` shows the friendly name.
+`shield_launch_app` then confirms that exact app opened, and `shield_get_status` shows the friendly name.
 Without it, any app other than the home screen coming to the front counts as success.
 Names are case-insensitive, and an entry with the same name as a default replaces it.
 Restart the server (or your MCP client) to pick up changes.
 
-**Finding the link and package:** open the app on the Shield, then call `get_status` (or ask
+**Finding the link and package:** open the app on the Shield, then call `shield_get_status` (or ask
 "what app is open on the Shield?"); `current_app_package` is the package. For the link, try
 the service's website address (`https://www.<service>.com`). With ADB enabled, Android can
 tell you which app a link opens without launching anything:
@@ -429,7 +429,7 @@ app, the app usually still opens, but its own scheme (if it has one) avoids the 
 - **Keys are an allow-list.** The tool schema is an enum, and the client re-checks it.
   `POWER`, `SEARCH` (starts voice capture), `SETTINGS`, `MUTE` (Android's *microphone*
   mute), raw numeric key codes, and the library's `text:` typing are not available.
-- **Apps are an allow-list.** Only names in `list_apps` can be launched.
+- **Apps are an allow-list.** Only names in `shield_list_apps` can be launched.
 - **No shell and no arbitrary key codes**, so a prompt-injected model has a small blast
   radius. ADB is off by default. When enabled, the ADB tools take no arguments and run only
   constant commands (`dumpsys media_session`, `dumpsys bluetooth_manager`, `dumpsys input`,
@@ -440,7 +440,7 @@ app, the app usually still opens, but its own scheme (if it has one) avoids the 
   never proves which device answered, so a device that takes over the Shield's own IP address
   is not fully ruled out: give the Shield a DHCP reservation, and leave ADB off if you don't
   use its tools.
-- **`reboot_shield` is the only tool marked destructive**: it interrupts playback, so it is `costly` and
+- **`shield_reboot` is the only tool marked destructive**: it interrupts playback, so it is `costly` and
   asks you to confirm first (see [Costly tools](#costly-tools)).
 - **Credentials are private** (`0600`) and never logged. Logs go to stderr because stdout
   belongs to the MCP transport.
@@ -454,7 +454,7 @@ app, the app usually still opens, but its own scheme (if it has one) avoids the 
   calls return a clear "can't reach the Shield" message in the meantime. Each attempt is
   bounded (15 s), so a Shield that accepts the connection but never starts a session can't
   hang the server.
-- **While disconnected, `get_status` still shows the last known values**, marked
+- **While disconnected, `shield_get_status` still shows the last known values**, marked
   `stale: true`, with `as_of` (when they arrived) and `error` (why it isn't reachable).
 - **If the Shield moves to another address** (DHCP), after 60 s unreachable the server looks
   for it over mDNS and compares each candidate's certificate with the fingerprint `pair` saved.
@@ -465,7 +465,7 @@ app, the app usually still opens, but its own scheme (if it has one) avoids the 
   error says to re-run `pair`, and the running server picks up the new pairing by itself.
 - Volume keys act on whatever the Shield is configured to control (the Shield itself, HDMI-CEC,
   or IR), so results depend on your setup. When volume goes to a TV or receiver over CEC, the
-  Shield doesn't report a level, and `get_status` returns `volume: null`.
+  Shield doesn't report a level, and `shield_get_status` returns `volume: null`.
 
 ## Troubleshooting
 
@@ -529,19 +529,19 @@ Pairing with SHIELD Android TV (00:04:4B:A1:B2:C3). A code will appear on the TV
 Enter the code shown on the TV: 3B26B3
 Paired and connected: NVIDIA SHIELD Android TV
 
-$ mcp-server-shieldtv call launch_app app=netflix
+$ mcp-server-shieldtv call shield_launch_app app=netflix
 { "shield": "SHIELD Android TV", "outcome": "done",
   "detail": "Launched netflix (com.netflix.ninja is in the foreground)",
   "sent": ["app_link https://www.netflix.com/title"], "warnings": [] }
 
-$ mcp-server-shieldtv call set_power state=off
+$ mcp-server-shieldtv call shield_set_power state=off
 { ..., "outcome": "done", "detail": "The Shield is in standby", "sent": ["KEYCODE_SLEEP"] }
 
-$ mcp-server-shieldtv call set_power state=off
+$ mcp-server-shieldtv call shield_set_power state=off
 { ..., "outcome": "unchanged", "detail": "The Shield is already in standby", "sent": [] }
 
-$ mcp-server-shieldtv call launch_app app=hulu
-Error executing tool launch_app: The Shield accepted https://www.hulu.com/welcome, but the
+$ mcp-server-shieldtv call shield_launch_app app=hulu
+Error executing tool shield_launch_app: The Shield accepted https://www.hulu.com/welcome, but the
 foreground app didn't change within 10s (still com.netflix.ninja). The app may not be
 installed, or no installed app handles that link; the TV may be showing an error. The Shield
 is in standby, which may be why: wake it with set_power first.
