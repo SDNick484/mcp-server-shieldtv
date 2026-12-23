@@ -18,16 +18,16 @@ document follows from that rule.
 
 | Tool | ADB call | Arguments | Annotations | Verdict |
 | --- | --- | --- | --- | --- |
-| `get_now_playing` | `dumpsys media_session; echo __UPTIME__; cat /proc/uptime` | none | read-only | Keep. Verified on hardware (S-DUMPSYS-MEDIA). |
-| `get_remotes` | `dumpsys bluetooth_manager; echo __INPUT__; dumpsys input` | none | read-only | Keep. Verified (S-STUCK-REMOTES). |
-| `reboot_shield` | the ADB protocol's `reboot:` service (not a shell) | none | destructive | Keep, but see gap 1. |
+| `shield_get_now_playing` | `dumpsys media_session; echo __UPTIME__; cat /proc/uptime` | none | read-only | Keep. Verified on hardware (S-DUMPSYS-MEDIA). |
+| `shield_get_remotes` | `dumpsys bluetooth_manager; echo __INPUT__; dumpsys input` | none | read-only | Keep. Verified (S-STUCK-REMOTES). |
+| `shield_reboot` | the ADB protocol's `reboot:` service (not a shell) | none | destructive | Keep, but see gap 1. |
 
 The guard holds. `run_command` refuses anything outside the `COMMANDS` constant, and
 `test_adb_tools_take_no_arguments` fails if an ADB tool grows a parameter. Reviewing them
 turned up three gaps.
 
 1. **The opt-in is all or nothing.** `"adb": true` enables the read-only tools and
-   `reboot_shield` together. Someone who only wants "what's playing" shouldn't also hand the
+   `shield_reboot` together. Someone who only wants "what's playing" shouldn't also hand the
    model a reboot. *Proposal:* replace it with
    `"adb": {"read": true, "reboot": false}`, and keep accepting `"adb": true` as
    `{"read": true, "reboot": true}` so existing configs don't change. A tool that isn't
@@ -65,7 +65,7 @@ Considered and rejected, with the reason:
 | Screenshots (`screencap`) | Shows whatever is on screen (messages, accounts), large, and of little use to a model that can't act on pixels reliably. |
 | `logcat` | Logs carry tokens and account details. |
 | `input text`, `am start`, `settings put`, `pm install/uninstall` | These change the device and take free-form strings, which is exactly what the rule forbids. |
-| Volume via `media volume` | Volume belongs to whatever HDMI-CEC routes it to (S-CEC-VOLUME); `send_key` already sends volume keys the same way the remote does. |
+| Volume via `media volume` | Volume belongs to whatever HDMI-CEC routes it to (S-CEC-VOLUME); `shield_send_key` already sends volume keys the same way the remote does. |
 
 ## Opt-in and annotations
 
@@ -73,8 +73,8 @@ Considered and rejected, with the reason:
 { "adb": { "read": true, "reboot": false } }
 ```
 
-- `read` registers `get_now_playing`, `get_remotes` and the proposed read-only tools.
-- `reboot` registers `reboot_shield` (`destructive_hint=True`, so clients ask first).
+- `read` registers `shield_get_now_playing`, `shield_get_remotes` and the proposed read-only tools.
+- `reboot` registers `shield_reboot` (`destructive_hint=True`, so clients ask first).
 - `adb-setup` asks which of the two to enable, defaulting to read only.
 
 ## Tests that would come with it

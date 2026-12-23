@@ -1,7 +1,7 @@
 # Hardware validation (Shield TV)
 
 The first hardware pass (2026-10, SHIELD Android TV, remote service 7.00) verified pairing,
-`get_status`, keys, `launch_app`, `set_power`, `adb-setup`, `get_now_playing` and `get_remotes`.
+`shield_get_status`, keys, `shield_launch_app`, `shield_set_power`, `adb-setup`, `shield_get_now_playing` and `shield_get_remotes`.
 Everything the `hardware-free` branch added was built away from the Shield and is **verified
 against the simulator only** until you run the step that covers it. The simulator is a wire-level
 fake that the real androidtvremote2 library pairs and connects with. Each step depends only on
@@ -18,8 +18,8 @@ you edit this file.
 | `pair`: retry after a typo, after the TV rejects the code, after Cancel; saves name and MAC | verified against simulator only | 1 |
 | `pair`: sets aside unusable old credentials | verified against simulator only | 1 |
 | `doctor` (config, TCP, identity, session, ADB, mDNS) | verified against simulator only | 2 |
-| Setters return ActionResult; `set_power` "unchanged"; dry run | verified against simulator only | 4 |
-| `get_status`: `stale`, `as_of`, `error` while disconnected | verified against simulator only | 5 |
+| Setters return ActionResult; `shield_set_power` "unchanged"; dry run | verified against simulator only | 4 |
+| `shield_get_status`: `stale`, `as_of`, `error` while disconnected | verified against simulator only | 5 |
 | Bounded connect attempts (a session that never starts) | verified against simulator only | 5 |
 | Re-pairing picked up by a running server | verified against simulator only | 7 |
 | Rediscovery by MAC after an address change | verified against simulator only | 8 |
@@ -128,18 +128,18 @@ Confirms: **S-MDNS**.
 ## 4. Tools, results and dry run
 
 ```sh
-mcp-server-shieldtv call get_status
-mcp-server-shieldtv call launch_app app=youtube
-mcp-server-shieldtv call send_key key=DPAD_DOWN repeat=2
-mcp-server-shieldtv call set_power state=off
-mcp-server-shieldtv call set_power state=off
-mcp-server-shieldtv call set_power state=on
-mcp-server-shieldtv call --dry-run launch_app app=netflix
+mcp-server-shieldtv call shield_get_status
+mcp-server-shieldtv call shield_launch_app app=youtube
+mcp-server-shieldtv call shield_send_key key=DPAD_DOWN repeat=2
+mcp-server-shieldtv call shield_set_power state=off
+mcp-server-shieldtv call shield_set_power state=off
+mcp-server-shieldtv call shield_set_power state=on
+mcp-server-shieldtv call --dry-run shield_launch_app app=netflix
 ```
 
-Expected: `get_status` shows `name`, `stale: false`, `as_of` (a UTC time), `error: null`.
+Expected: `shield_get_status` shows `name`, `stale: false`, `as_of` (a UTC time), `error: null`.
 Each action prints an ActionResult (`"outcome": "done"` and `sent`, e.g.
-`["app_link https://www.youtube.com"]`). The second `set_power state=off` gives
+`["app_link https://www.youtube.com"]`). The second `shield_set_power state=off` gives
 `"outcome": "unchanged"` and sends nothing. The dry run gives `"outcome": "dry_run"` and
 Netflix does **not** open.
 
@@ -153,14 +153,14 @@ mcp-server-shieldtv serve --http --port 8712 &       # terminal 1 (loopback only
 npx @modelcontextprotocol/inspector                  # connect to http://127.0.0.1:8712/shieldtv/mcp
 ```
 
-1. **Pull the Shield's network cable (or turn its Wi-Fi off) for a minute.** `get_status`:
+1. **Pull the Shield's network cable (or turn its Wi-Fi off) for a minute.** `shield_get_status`:
    `reachable: false`, `stale: true`, the last power and app, `as_of` from before, and an `error`.
    Plug it back in: within seconds `reachable: true`, `stale: false`.
-2. **Standby for a while.** `set_power state=off`, wait at least 15 minutes (overnight if you
-   can), then `get_status`. Expected: `reachable: true`, `power: "standby"`. Then
-   `send_key key=HOME`: the Shield wakes. If it was unreachable instead, or reconnected (the
+2. **Standby for a while.** `shield_set_power state=off`, wait at least 15 minutes (overnight if you
+   can), then `shield_get_status`. Expected: `reachable: true`, `power: "standby"`. Then
+   `shield_send_key key=HOME`: the Shield wakes. If it was unreachable instead, or reconnected (the
    server log shows "Connected to Shield" again), record it for **S-SLEEP-CONNECTION**.
-3. **Launch while asleep.** `set_power state=off`, then `launch_app app=youtube`. Record what
+3. **Launch while asleep.** `shield_set_power state=off`, then `shield_launch_app app=youtube`. Record what
    happens: does it wake and open YouTube, or fail with "...in standby, which may be why"? The
    simulator assumes the latter. Either is fine, but write it down so the simulator can match.
 
@@ -171,9 +171,9 @@ Confirms: **S-SLEEP-CONNECTION**, **S-RECONNECT** (again).
 Only if you use the ADB tools (in the test config dir, run `mcp-server-shieldtv adb-setup` first):
 
 ```sh
-mcp-server-shieldtv call get_now_playing
-mcp-server-shieldtv call get_remotes
-mcp-server-shieldtv call --dry-run reboot_shield      # must NOT reboot
+mcp-server-shieldtv call shield_get_now_playing
+mcp-server-shieldtv call shield_get_remotes
+mcp-server-shieldtv call --dry-run shield_reboot      # must NOT reboot
 mcp-server-shieldtv doctor                             # now includes an `adb` line
 ```
 
@@ -188,7 +188,7 @@ adb shell pm list packages | grep -i sling               # S-LIVE-TV-PACKAGES, i
 ```
 
 After upgrading to the version that signs ADB logins with `cryptography` (instead of the `rsa` package), the first
-ADB command above (`get_now_playing`) must work with the existing `adbkey`, and no "Allow USB debugging?" prompt
+ADB command above (`shield_get_now_playing`) must work with the existing `adbkey`, and no "Allow USB debugging?" prompt
 may appear on the TV. A prompt means the new signer's signature differed from the old one's: stop and report it.
 
 Confirms: **S-LIVE-TV-PACKAGES** (if Sling is installed); provides fixtures for the proposals.
@@ -202,12 +202,12 @@ With the server from step 5 still running:
    "Android TV Remote Service" system app forgets every pairing (androidtvremote2's own hint:
    Settings > Apps > See all apps > Show system apps > Android TV Remote Service > Storage >
    Clear data). That also unpairs your phone's remote app.
-2. Restart the Shield's network (or wait for a drop) so the server reconnects. `get_status`:
-   `error` mentions "rejected our certificate"; `send_key` says to re-run `pair`. If it says
+2. Restart the Shield's network (or wait for a drop) so the server reconnects. `shield_get_status`:
+   `error` mentions "rejected our certificate"; `shield_send_key` says to re-run `pair`. If it says
    "can't reach" instead, **S-TLS-REJECT is contradicted**: capture
    `serve --http --debug 2> captures/unpaired.log`.
 3. In another terminal, `mcp-server-shieldtv pair --host <ip>` (same `SHIELDTV_CONFIG_DIR`).
-   Within ~5 s of it finishing, without restarting the server: `get_status` shows
+   Within ~5 s of it finishing, without restarting the server: `shield_get_status` shows
    `reachable: true`.
 
 Confirms: **S-TLS-REJECT**; the re-pair pickup.
@@ -220,7 +220,7 @@ With the server running and `config.json` holding the `cert_sha256` from step 1:
    in its network settings.
 2. Watch the server log. After about 60 s unreachable: `The Shield moved from x.x.x.A to x.x.x.B;
    switching and saving the new address.` `config.json`'s `host` is the new address, and
-   `get_status` works.
+   `shield_get_status` works.
 3. Put the address back the same way. The server follows again.
 
 If it never moves: `discover` (step 3) must list the Shield at the new address, and
@@ -238,7 +238,7 @@ claude mcp add shieldtv -e SHIELDTV_CONFIG_DIR=$SHIELDTV_CONFIG_DIR -- $(which m
 
 In Claude Code, `@shieldtv:shieldtv://apps` attaches the app list (defaults marked `default`).
 Running `/mcp__shieldtv__watch youtube` wakes the Shield and opens YouTube, and
-`/mcp__shieldtv__remotes_not_working` runs `get_remotes` (with ADB).
+`/mcp__shieldtv__remotes_not_working` runs `shield_get_remotes` (with ADB).
 
 ## 10. As a service: Alpine LXC, HTTP, Cloudflare Access
 
@@ -268,7 +268,7 @@ curl -si -H 'Host: <public host>' http://127.0.0.1:8712/shieldtv/mcp | head -1  
 ```
 
 Then add `https://<public host>/shieldtv/mcp` as a custom connector in Claude and call
-`get_status`. `/var/log/mcp-server-shieldtv/server.log` should show addresses redacted and no JWT.
+`shield_get_status`. `/var/log/mcp-server-shieldtv/server.log` should show addresses redacted and no JWT.
 
 ---
 
