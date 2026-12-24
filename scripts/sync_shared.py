@@ -71,6 +71,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -372,6 +373,24 @@ def _relative(path: object, field: str) -> str:
     return path
 
 
+def _is_git_metadata(path: Path) -> bool:
+    """Whether writing ``path`` could give git a config to obey: git runs commands its config names
+    (core.fsmonitor, a pager) on the next `git status`, before anyone has reviewed the sync.
+
+    That is anything inside a ``.git``, and any file named ``HEAD``: git takes a directory holding
+    HEAD, objects/ and refs/ for a repository whatever its name, so without HEAD none can be planted.
+    Names are compared as the loosest filesystem reads them: ignoring case, trailing dots and spaces,
+    an NTFS ``:stream``, and the invisible characters HFS+ drops. ``git~1`` is the 8.3 name of .git.
+    """
+
+    def plain(name: str) -> str:
+        visible = "".join(ch for ch in name if unicodedata.category(ch) != "Cf")
+        return visible.split(":")[0].rstrip(". ").casefold()
+
+    names = [plain(part) for part in path.parts]
+    return ".git" in names or "git~1" in names or names[-1:] == ["head"]
+
+
 def parse_manifest(raw: bytes) -> tuple[int, list[Entry]]:
     try:
         data = tomllib.loads(raw.decode("utf-8"))
@@ -437,13 +456,16 @@ def wanted_files(
     for entry in entries:
         if entry.module in exclude:
             continue
+        target = entry.target.replace(PLACEHOLDER, package)
+        if _is_git_metadata(Path(target)):  # here, not in _relative: the package name can complete it
+            raise SyncError(f"{MANIFEST}: target must not be git metadata (got {target!r})")
         content = source.read(entry.source)
         if entry.render:
             try:
                 content = content.decode("utf-8").replace(PLACEHOLDER, package).encode("utf-8")
             except UnicodeDecodeError:
                 raise SyncError(f"{entry.source} is marked render = true but isn't UTF-8 text") from None
-        files[entry.target.replace(PLACEHOLDER, package)] = content
+        files[target] = content
     return files
 
 
@@ -529,6 +551,8 @@ def write_files(root: Path, files: dict[str, bytes], *, dry_run: bool = False, f
             path = (root_resolved / target).resolve()
             if not path.is_relative_to(root_resolved):
                 raise SyncError(f"refusing to write {target}: resolves outside {root}")
+            if _is_git_metadata(path.relative_to(root_resolved)):  # through a symlink in the repo
+                raise SyncError(f"refusing to write {target}: resolves to git metadata")
             path.parent.mkdir(parents=True, exist_ok=True)
             write_atomic(path, files[target])  # bytes, so no newline translation: copies stay byte-identical
         note = "added" if status == "missing" else "updated"

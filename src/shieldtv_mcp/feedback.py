@@ -95,13 +95,24 @@ _NORM_RE = re.compile(r"[\W_]+")
 _BLANK_LINES_RE = re.compile(r"\n{3,}")
 # Each of these is a line break to a reader; everything else in a "C" category is dropped.
 _LINE_BREAKS = str.maketrans({"\r": "\n", "\x0b": "\n", "\x0c": "\n", "\x85": "\n", " ": "\n", " ": "\n"})
+# Characters that draw nothing (or a blank) though their category isn't "C": the rest of Unicode's
+# default-ignorable ones (variation selectors, Hangul fillers, ...), U+FFFC, and a few blank glyphs.
+# Left in, they could carry data past the scrub and the person who reads the text before sharing it.
+_INVISIBLE_RE = re.compile(
+    r"[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u3164\ufe00-\ufe0f\uffa0\ufffc"
+    r"\U00013441\U00013442\U00016fe4\U0001bc9d\U0001d159\U000e0000-\U000e0fff]"
+)
+# Every space but the plain one, and the blank braille cell. One for one, so indentation stays.
+_SPACE_RE = re.compile(r"[\u00a0\u1680\u2000-\u200a\u202f\u205f\u2800\u3000]")
 
 Record = dict[str, Any]
 
 
 def _clean(text: str, *, multiline: bool) -> str:
-    """Drop control and invisible characters; one line, or (multiline) keep the newlines."""
+    """Drop control and invisible characters, and make every space a plain one, since which space was
+    used can't be seen; one line, or (multiline) keep the newlines and the indentation."""
     text = text.replace("\r\n", "\n").translate(_LINE_BREAKS).replace("\t", " ")
+    text = _SPACE_RE.sub(" ", _INVISIBLE_RE.sub("", text))
     text = "".join(ch for ch in text if ch == "\n" or unicodedata.category(ch)[0] != "C")
     if not multiline:
         return " ".join(text.split())

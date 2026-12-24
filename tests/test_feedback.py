@@ -13,6 +13,7 @@ import logging
 import os
 import stat
 import sys
+import unicodedata
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -221,6 +222,42 @@ def test_length_caps_and_control_characters(tmp_path: Path):
     assert detail == "line one\nline two[31mevil end"
     for ch in detail:
         assert ch == "\n" or ch.isprintable()
+
+
+# Unicode's default-ignorable characters outside category "C", and others that draw nothing.
+INVISIBLE = [
+    *map(chr, [0x34F, 0x115F, 0x1160, 0x17B4, 0x17B5, *range(0x180B, 0x1810), 0x3164, *range(0xFE00, 0xFE10)]),
+    *map(chr, [0xFFA0, 0xFFFC, 0x13441, 0x13442, 0x16FE4, 0x1BC9D, 0x1D159, *range(0xE0100, 0xE01F0)]),
+]
+
+
+def test_invisible_characters_cannot_carry_data(tmp_path: Path):
+    hidden = "".join(INVISIBLE)
+    fields = {name: f"a{hidden}b" for name in ("detail", "server", "version")}
+    record = rec(make_store(tmp_path), f"a{hidden}b", **fields)["record"]
+    assert [record[name] for name in ("summary", *fields)] == ["ab"] * 4
+    # A record that was not made by the store is cleaned on its way into the link.
+    dirty = saved_record(summary=f"a{hidden}b", **fields)
+    assert issue_url(REPO, dirty) == issue_url(REPO, saved_record(summary="ab", **dict.fromkeys(fields, "ab")))
+
+
+@pytest.mark.parametrize("ch", INVISIBLE[:40], ids=lambda ch: f"{ord(ch):04X}")
+def test_an_invisible_character_cannot_hide_a_secret(tmp_path: Path, ch: str):
+    record = rec(make_store(tmp_path), detail=f"x SEC{ch}RET y")["record"]
+    assert record["detail"] == "x [x] y"
+
+
+def test_which_space_was_used_does_not_survive(tmp_path: Path):
+    spaces = [chr(n) for n in range(sys.maxunicode + 1) if unicodedata.category(chr(n)) == "Zs"] + ["\u2800"]
+    detail = "".join(f"a{space}b\n" for space in spaces)
+    assert rec(make_store(tmp_path), detail=detail)["record"]["detail"] == "\n".join(["a b"] * len(spaces))
+
+
+def test_the_layout_of_a_detail_is_kept(tmp_path: Path):
+    detail = 'Traceback:\n  File "x.py", line 3\n    g()\n\ninputs:\n  hdmi1:   Player\n- a\n  - b'
+    record = rec(make_store(tmp_path), detail=detail)["record"]
+    assert record["detail"] == detail
+    assert detail in parse_qs(urlsplit(issue_url(REPO, record)).query)["body"][0].replace("\r\n", "\n")
 
 
 def test_an_empty_detail_is_stored_as_none(tmp_path: Path):

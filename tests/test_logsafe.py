@@ -562,6 +562,19 @@ def test_the_cut_count_includes_what_was_dropped():
     assert logsafe._redact_cuts(f'{{"password": "abc{marker}') == f'{{"password": "***{marker}'
 
 
+@pytest.mark.parametrize("digits", [11, 4300, 4301, 8000])
+def test_a_forged_cut_marker_with_a_huge_count_does_not_stop_redaction(digits):
+    # int() refuses more than 4300 digits. Were the formatter to raise, logging would print the raw record.
+    forged = f"...[truncated {'9' * digits} chars]"
+    out = _format_capped(f"title {forged} from http://192.0.2.147/x?token=hunter2hunter2")
+    assert out == f"title {forged} from http://x.x.x.147/x?token=***"
+
+
+def test_a_real_cut_after_a_forged_marker_is_still_recognised():
+    forged = f"...[truncated {'9' * 4301} chars]"
+    assert _format_capped(f"title {forged} {'a' * 9000}") == f"title {forged} ...[truncated 9000 chars]"
+
+
 def test_text_without_a_cut_marker_is_unchanged_by_the_cut_rules():
     assert logsafe._redact_cuts("-----BEGIN PRIVATE KEY-----\nabc") == "-----BEGIN PRIVATE KEY-----\nabc"
     assert logsafe._redact_cuts('{"password": "abc') == '{"password": "abc'
@@ -600,6 +613,107 @@ def test_tracebacks_are_redacted_too():
 )
 def test_secrets_inside_longer_runs(line, expected):
     assert redact_secrets(line) == expected
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("mqtt://:hunter2@192.0.2.5:1883", "mqtt://:***@192.0.2.5:1883"),  # no user name
+        ("mqtt://:hun/ter2@192.0.2.5:1883", "mqtt://:***@192.0.2.5:1883"),
+        # An unescaped "/", "?" or "#" in the password, also right after digits that could be a port.
+        ("mqtt://user:hun/ter2@broker:1883", "mqtt://user:***@broker:1883"),
+        ("mqtt://user:hun?ter2@broker", "mqtt://user:***@broker"),
+        ("mqtt://user:hun#ter2@broker", "mqtt://user:***@broker"),
+        ("mqtt://user://hunter2@broker", "mqtt://user:***@broker"),
+        ("mqtt://user:12/hunter2@broker.example.com", "mqtt://user:***@broker.example.com"),
+        ("mqtt://user:12/hunter2!@broker.example.com", "mqtt://user:***@broker.example.com"),
+        ("https://admin:2024#Summer!pw@nas.example.com/api", "https://admin:***@nas.example.com/api"),
+        ("mqtt://user:12?x=nter2@host", "mqtt://user:***@host"),
+        ("mqtt://user:12?x=ab@192.0.2.5", "mqtt://user:***@192.0.2.5"),
+        # An unescaped "@": the password runs to the last one.
+        ("mqtt://user:p@ss@192.0.2.5", "mqtt://user:***@192.0.2.5"),
+        ("mqtt://user:p@ss.test/hunter2@host", "mqtt://user:***@host"),
+        ("mqtt://user:p@ss&w=hunter2@host", "mqtt://user:***@host"),
+        ("mqtt://user:p@ss,w=hunter2@192.0.2.5", "mqtt://user:***@192.0.2.5"),
+        ("mqtt://user:P@ss.Test#1@broker:1883", "mqtt://user:***@broker:1883"),
+        # ... and one in the user name.
+        ("smtp://user@example.com:hunter2@smtp.example.com", "smtp://user@example.com:***@smtp.example.com"),
+        # The URL ends at whitespace or a quote, and what follows it is kept.
+        ("open 'mqtt://user:a/b@broker' for user@example.com", "open 'mqtt://user:***@broker' for user@example.com"),
+        ('{"url":"http://nas:8123/","by":"user@example.com"}', '{"url":"http://nas:8123/","by":"user@example.com"}'),
+        # A quote inside a password without "/", "?" or "#" is still part of it.
+        ("tcp://192.0.2.5:1883/,backup=mqtt://user:pa'!ss@host", "tcp://192.0.2.5:1883/,backup=mqtt://user:***@host"),
+        # Nothing to hide.
+        ("mqtt://user:@broker", "mqtt://user:@broker"),
+        ("http://nas.example.com:8123/media?sort=name#top", "http://nas.example.com:8123/media?sort=name#top"),
+        ("https://git.example.com/org/repo@main", "https://git.example.com/org/repo@main"),
+        ("ssh://git@git.example.com:22", "ssh://git@git.example.com:22"),
+        # A ":" after the host's "/" or "?" doesn't make what precedes it a user name.
+        ("http://nas/go?to=https://user@example.com/x", "http://nas/go?to=https://user@example.com/x"),
+        ("http://nas/log?at=12:30:00&by=user@example.com", "http://nas/log?at=12:30:00&by=user@example.com"),
+        ("docker://example.com/org/img:1.2@sha256:abcd", "docker://example.com/org/img:1.2@sha256:abcd"),
+        ("http://nas/setup?broker=mqtt://user:hunter2@host", "http://nas/setup?broker=mqtt://user:***@host"),
+        ("https://example.com/x,mqtt://user:hunter2@host", "https://example.com/x,mqtt://user:***@host"),
+        # An IP address and a port: a host, not a user name and the start of a password.
+        ("http://192.0.2.5:8123/media/song@home.test", "http://192.0.2.5:8123/media/song@home.test"),
+        ("http://[2001:db8::5]:8123/media/song@home.test", "http://[2001:db8::5]:8123/media/song@home.test"),
+        ("http://192.0.2.5:80/?to=mqtt://user:a/b@host", "http://192.0.2.5:80/?to=mqtt://user:***@host"),
+    ],
+)
+def test_url_passwords_with_unescaped_characters(line, expected):
+    assert redact_secrets(line) == expected
+    assert redact_secrets(expected) == expected
+    assert redact(redact(line)) == redact(line)
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        # Each could as well be a user name and a password, so what may be the password is hidden.
+        ("https://git.example.com:8443/org/repo@main", "https://git.example.com:***@main"),
+        ("mqtt://broker:1883/home/user@example.com", "mqtt://broker:***@example.com"),
+        ("http://admin:hunter2@nas:8123/users/user@example.com", "http://admin:***@example.com"),
+        ("tcp://broker:1883,backup=mqtt://user:pa'!ss@host", "tcp://broker:***@host"),
+    ],
+)
+def test_a_url_that_may_hold_a_password_is_hidden_to_its_last_at_sign(line, expected):
+    assert redact_secrets(line) == expected
+
+
+def test_the_url_rule_leaves_no_part_of_another_secret_with_an_at_sign(custom_patterns):
+    register_custom_pattern(r"(serial=)\S+", r"\1***")
+    assert redact_secrets("http://nas:8123/x?token=abc@def") == "http://nas:8123/x?token=***"
+    assert redact_secrets("mqtt://broker:1883/x;MQTT_PASSWORD=p@ss'!x") == "mqtt://broker:1883/x;MQTT_PASSWORD=***"
+    assert redact_secrets("mqtt://broker:1883/x;serial=abc@def") == "mqtt://broker:1883/x;serial=***"
+    for url in ("tcp://:1883", "tcp://broker:1883"):  # compact JSON: no whitespace ends the URL
+        assert redact_secrets(f'{{"url":"{url}","password":"ab@cd"}}') == f'{{"url":"{url}","password":"***"}}'
+        assert redact_secrets(f"ADDR={url};MQTT_PASSWORD=ab@cd") == f"ADDR={url};MQTT_PASSWORD=***"
+
+
+@pytest.mark.parametrize(
+    ("unfinished", "kept"),
+    [
+        ("mqtt://user:h@un/te", "mqtt://user:***"),
+        ("mqtt://user:12/hun/te", "mqtt://user:***"),
+        ("mqtt://user@example.com:hun/te", "mqtt://user@example.com:***"),
+        ("https://example.com/a?time=12:30:00&page=lib/so", "https://example.com/a?time=12:30:00&page=lib/"),
+        ("mqtt://:hunte", "mqtt://:***"),
+        ("mqtt://user:hun'te", "mqtt://user:***"),
+        ("http://192.0.2.5:8123/media/so", "http://192.0.2.5:8123/media/"),  # an IP address and a port
+    ],
+)
+def test_a_url_password_cut_part_way_leaves_nothing(unfinished, kept):
+    out = logsafe._redact_cuts(f"see {unfinished}...[truncated 9 chars] ok")
+    assert re.sub(r"\d+ chars", "N chars", out) == f"see {kept}...[truncated N chars] ok"
+
+
+@pytest.mark.parametrize("unit", ["a://a:", "a://a/", "a://b/a:", "a://192.0.2.5:1/", "a://[a:", "a:"])
+@pytest.mark.parametrize("end", ["", "@", "@ ", "...[truncated 1 chars]"])
+def test_the_url_password_rule_is_linear(unit, end):
+    line = unit * (60_000 // len(unit)) + end
+    start = time.perf_counter()
+    redact_secrets(logsafe._redact_cuts(line))
+    assert time.perf_counter() - start < 1.0
 
 
 def test_pem_blocks_end_at_the_next_end_line():
