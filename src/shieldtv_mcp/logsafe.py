@@ -14,6 +14,7 @@ final text, tracebacks included:
     AABBCCDDEEFF, 00005e0053af       -> xxxxxxxxEEFF, xxxxxxxx53af  (bare hex, as in MQTT topics)
     user@example.com                 -> u***@example.com  (domain kept: it says which IdP)
     mqtt://user:secret@host          -> mqtt://user:***@host
+    mqtt://user:a/b@c#d@host         -> mqtt://user:***@host  (to the last "@": see _URL_USER)
     http://host/x?token=abc&key=def  -> http://host/x?token=***&key=***
     /cb?access_token=abc&code=def    -> /cb?access_token=***&code=***  (OAuth callbacks)
     eyJhbGciOi...(a JWT)             -> [jwt redacted]   (Cloudflare Access assertions)
@@ -75,7 +76,17 @@ _EMAIL = re.compile(
 )
 # Anchored at the start of a word: unanchored, a long run of word characters (a hex or base64 blob)
 # was rescanned from every offset, quadratic in the length of the line (20 s for 100 KB).
-_URL_PASSWORD = re.compile(r"(?<!\w)(\w++://[^/\s:@?#]+):[^@/\s?#]+@")
+_URL_PASSWORD = re.compile(r"(?<!\w)(\w++://[^/\s:@?#]*):[^@/\s?#]+@")
+# _URL_PASSWORD misses all or part of a password with an unescaped "/", "?", "#" or "@" in it, and any
+# password after a user name with an "@" (an e-mail address). _redact_url_password hides those: in a
+# run of text without whitespace or quotes, everything from the user name's ":" to the last "@". That
+# also hides the port and path of a URL with no password but an "@" further on ("http://nas:80/a@b"):
+# "user:80/a@host" looks the same, and when in doubt it is hidden. The one exception is an IP address
+# (as it is, or as the address rules mask it) with a port and then "/", "?" or "#": that is a host.
+_URL_RUN = re.compile(r"""[^\s"']+""")
+_URL_USER = re.compile(
+    r"(?<!\w)\w++://(?!(?:(?:(?:\d{1,3}|x)\.){3}\d{1,3}|\[[0-9A-Fa-fx:.]++\]):\d{1,5}[/?#])[^/\s:?#]*+:(?=.)"
+)
 # The names whose value is a credential wherever they appear: as a query parameter, as a key in a
 # JSON object or a Python dict/headers repr, or as a header line. One vocabulary, so a name added
 # for one shape (an OAuth callback's ?access_token=) is caught in the others too. `pin` and `psk`
@@ -138,8 +149,9 @@ def register_custom_pattern(
 
     Custom rules run inside ``redact_secrets``, so they apply even with address
     redaction off. They run after the built-in rules, in the order registered,
-    and see text those already redacted. Registering the same rule twice is a
-    no-op, so a module re-imported in tests doesn't apply it twice.
+    and see text those already redacted (only the URL password rules run later).
+    Registering the same rule twice is a no-op, so a module re-imported in tests
+    doesn't apply it twice.
 
     Where a log line is cut (``MAX_LOG_CHARS``, or a caller's ``...[truncated N
     chars]``), the partial token in front of the cut is dropped, back to the last
@@ -311,6 +323,13 @@ def _redact_jwts(text: str) -> str:
     return "".join(parts)
 
 
+def _redact_url_password(run: str) -> str:
+    """Hide the URL password in ``run``, a match of _URL_RUN: up to its last "@" (see _URL_USER)."""
+    head, _, tail = run.rpartition("@")
+    user = _URL_USER.search(head)
+    return f"{head[: user.end()]}***@{tail}" if user else run
+
+
 def redact_secrets(text: str) -> str:
     """Credentials only: always applied, even when addresses are shown."""
     text = _redact_pem(text)
@@ -318,14 +337,16 @@ def redact_secrets(text: str) -> str:
     text = _BEARER.sub(r"\1[redacted]", text)
     text = _AUTHORIZATION.sub(r"\1[redacted]", text)
     text = _CF_COOKIE.sub(r"\1[redacted]", text)
-    text = _URL_PASSWORD.sub(r"\1:***@", text)
     text = _QUERY_SECRET.sub(r"\1***", text)
     text = _JSON_SECRET.sub(r"\1***\2", text)
     text = _HEADER_SECRET.sub(r"\1***", text)
     text = _ENV_SECRET.sub(r"\1***", text)
     for pattern, replacement in tuple(_CUSTOM_PATTERNS):
         text = pattern.sub(replacement, text)
-    return text
+    # The URL rules come last: earlier, they could take the '"password":"', "?token=" or "MQTT_PASSWORD="
+    # that a rule above looks for, and leave the part of that value after an "@".
+    text = _URL_PASSWORD.sub(r"\1:***@", text)
+    return _URL_RUN.sub(lambda m: _redact_url_password(m.group(0)), text)
 
 
 def redact(text: str) -> str:
@@ -344,13 +365,15 @@ def redact(text: str) -> str:
 # cut client-controlled values themselves, so this only bites on a runaway message.
 MAX_LOG_CHARS = 8192
 # What a cut leaves behind. remote.py's _clip writes the same marker (the modules can't share code),
-# so a value cut there is recognised below as well.
-_CUT_MARKER = re.compile(r"\.\.\.\[truncated (\d+) chars\]")
+# so a value cut there is recognised below as well. The count is bounded because logged text can hold
+# a forged marker: int() raises above 4300 digits, and when a formatter raises, logging prints the
+# record as it came, unredacted. A longer count than any real cut leaves is ordinary text.
+_CUT_MARKER = re.compile(r"\.\.\.\[truncated (\d{1,10}) chars\]")
 # The rules above mostly match a value of one or more characters, so a value cut part-way is still
 # redacted. These need something after the value that a cut removes: the closing quote of a JSON
 # value, the "@" after a URL password. At a cut they match to the end of what was kept instead.
 _JSON_SECRET_CUT = re.compile(rf"""(?i)(["'](?:{_SECRET_NAMES})["']\s*:\s*["'])[^"']*\Z""")
-_URL_PASSWORD_CUT = re.compile(r"(?<!\w)(\w++://[^/\s:@?#]+):[^@/\s?#]+\Z")
+_URL_PASSWORD_CUT = re.compile(r"(?<!\w)(\w++://[^/\s:@?#]*):[^@/\s?#]+\Z")
 # A bearer token needs 8 characters for _BEARER, and may hold "/" and "=", where the partial token
 # below ends: at a cut, any length of it goes.
 _BEARER_CUT = re.compile(r"(?i)(\bbearer\s+)[A-Za-z0-9._~+/=-]+\Z")
@@ -385,6 +408,9 @@ def _redact_before_cut(kept: str) -> tuple[str, int]:
         kept = kept[: begin.start()] + "[pem redacted]"
     kept = _JSON_SECRET_CUT.sub(r"\1***", kept)
     kept = _URL_PASSWORD_CUT.sub(r"\1:***", kept)
+    if run := _URL_RUN.match(kept[::-1]):  # the run the cut ends: its last "@" may be past the cut
+        start = len(kept) - run.end()
+        kept = kept[:start] + _redact_url_password(kept[start:] + "@")[:-1]
     kept = _BEARER_CUT.sub(r"\1[redacted]", kept)
     partial = _PARTIAL_TOKEN_REVERSED.match(kept[::-1])
     dropped = partial.end() if partial else 0

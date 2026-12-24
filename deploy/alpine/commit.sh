@@ -15,7 +15,8 @@
 #
 # The commit is worked out before pip, so the stamp and the install are the same commit:
 #   git+https://github.com/<REPO>[.git]   main's SHA from `git ls-remote`, installed as ...@<sha>
-#   a checkout directory                  its HEAD (none if it isn't a git checkout)
+#   a checkout directory                  its HEAD (none if it isn't a git checkout), installed by
+#                                         absolute path: pip looks a bare name up on PyPI instead
 #   any other pip spec                    unchanged, and no commit
 
 # 0 if $1 is a full commit SHA: 40 lowercase hex digits. (Explicit lists, not ranges: a range in a
@@ -37,7 +38,8 @@ _commit_is_repo() {
 
 # commit_source SRC REPO: print the spec to install (line 1) and its commit, or an empty line
 # (line 2). Returns 1, with a message on stderr, if SRC is REPO's GitHub URL and main can't be
-# resolved: installing it unpinned would leave nothing to stamp.
+# resolved: installing it unpinned would leave nothing to stamp. Also if SRC is a directory it can't
+# enter.
 commit_source() {
 	_src=$1
 	_repo=$2
@@ -59,13 +61,16 @@ commit_source() {
 		if [ -d "$_src" ]; then
 			# git as root refuses a checkout another user owns ("dubious ownership"), hence
 			# safe.directory, which git compares with the repo's absolute path: so resolve it first.
-			_abs=$(cd "$_src" && pwd -P)
+			# CDPATH is emptied since cd would look a bare name up there first, and print what it found.
+			_abs=$(CDPATH='' cd -- "$_src" && pwd -P) || return 1
 			_top=$(git -c safe.directory="$_abs" -C "$_abs" rev-parse --show-toplevel 2>/dev/null) || _top=
 			# Only the top of a checkout: a plain directory inside some other repo isn't its HEAD.
 			if [ "$_top" = "$_abs" ]; then
 				_sha=$(git -c safe.directory="$_abs" -C "$_abs" rev-parse HEAD 2>/dev/null) || _sha=
 				_commit_is_sha "$_sha" || _sha=
 			fi
+			# Not SRC as given: pip takes a name without a slash or leading dot for a PyPI project.
+			_src=$_abs
 		fi
 		printf '%s\n%s\n' "$_src" "$_sha"
 		;;

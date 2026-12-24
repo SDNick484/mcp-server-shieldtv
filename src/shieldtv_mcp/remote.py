@@ -58,7 +58,9 @@ tool declares a tier with ``@tier`` under ``@mcp.tool(...)``: ``read`` (changes 
 callers may use every tier; an automated caller only those in MCP_AUTOMATION_TIERS (never
 ``costly``). A costly call from a person asks first, in an MCP elicitation prompt showing the tool's
 ``confirm`` sentence: anything but a yes refuses it, one yes runs it once, and in an app that can't
-show the prompt (today everything but the Claude Code CLI) it is refused. The sibling passes
+show the prompt (today everything but the Claude Code CLI) it is refused. ``@tier`` covers only the
+tools that have it, so for automated callers ``build_app`` checks the rest: resources and prompts
+need ``read``, and a tool with no tier is refused. The sibling passes
 ``request_state_security=request_state_security()`` to its ``MCPServer``. ``@tier`` adds a hidden
 ``tier_authorized`` parameter (``AUTHORIZED_PARAM``; the SDK rejects names starting with ``_``), so
 calling a tiered tool directly from Python is refused: a test that means to skip the check calls
@@ -109,7 +111,7 @@ from typing import Annotated, Any, Literal, TypeVar, cast
 
 import anyio
 import jwt
-from mcp.server.context import ServerRequestContext
+from mcp.server.context import CallNext, HandlerResult, ServerMiddleware, ServerRequestContext
 from mcp.server.elicitation import AcceptedElicitation, CancelledElicitation, DeclinedElicitation, ElicitationResult
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -117,6 +119,8 @@ from mcp.server.mcpserver.resolve import Elicit, Resolve, find_resolved_paramete
 from mcp.server.mcpserver.utilities.context_injection import find_context_parameter
 from mcp.server.request_state import AESGCMRequestStateCodec, RequestStateSecurity
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.shared.exceptions import MCPError
+from mcp_types import INVALID_REQUEST
 from mcp_types.version import is_version_at_least
 from pydantic import BaseModel, Field
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -875,6 +879,56 @@ def _with_tier(fn: Callable[..., Any], spec: TierSpec) -> Callable[..., Any]:
     return wrapper
 
 
+# --- what @tier doesn't cover --------------------------------------------------------------
+# Resources and prompts have no tier of their own, and a tool registered without @tier has no
+# resolver to refuse anyone. build_app adds this check for automated callers, in front of the SDK's
+# handlers; people and local callers have every tier, so it never refuses them.
+
+# What a subscriptions/listen filter asks for that is about resources or prompts, as named on the wire.
+_READ_EVENTS = ("promptsListChanged", "resourcesListChanged", "resourceSubscriptions")
+
+
+def _needs_read(method: str, params: Mapping[str, Any]) -> bool:
+    """Whether a request is for resources or prompts. ``completion/complete`` is: it completes only
+    their arguments. ``subscriptions/listen`` is when it asks for their changes, not for the tools'."""
+    if method == "subscriptions/listen":
+        wanted = params.get("notifications")
+        return isinstance(wanted, Mapping) and any(wanted.get(event) for event in _READ_EVENTS)
+    return method.startswith(("resources/", "prompts/")) or method == "completion/complete"
+
+
+def _automation_gate(mcp: MCPServer) -> ServerMiddleware[Any]:
+    """The SDK middleware that refuses an automated caller what no ``@tier`` would.
+
+    That is: anything about resources or prompts without the ``read`` tier, and any call of a
+    registered tool that has no tier. Everything else goes to the SDK, which gives its own answer
+    to a method the server doesn't serve or a tool name it doesn't know (neither runs anything).
+
+    ``_lowlevel_server`` and ``_tool_manager`` are private, but the SDK has no public way to ask
+    what is served or for a tool's function, and ``mcp<3`` pins them.
+    """
+
+    async def gate(ctx: ServerRequestContext[Any, Any], call_next: CallNext) -> HandlerResult:
+        if ctx.request is None:  # stdio, or the in-process client: a local caller (see caller_of)
+            return await call_next(ctx)
+        caller = _caller_in(ctx.request)
+        if caller.kind != "automated" or mcp._lowlevel_server.get_request_handler(ctx.method) is None:
+            return await call_next(ctx)
+        params = ctx.params or {}
+        if "read" not in caller.tiers and _needs_read(ctx.method, params):
+            _log_outcome(caller, ctx.method, "read", "refused")
+            raise MCPError(INVALID_REQUEST, "Resources and prompts need the read tier.")
+        if ctx.method == "tools/call":
+            name = params.get("name")
+            tool = mcp._tool_manager.get_tool(name) if isinstance(name, str) else None
+            if tool is not None and tier_of(tool.fn) is None:
+                _log_outcome(caller, tool.name, "none", "refused (the tool has no tier)")
+                raise MCPError(INVALID_REQUEST, "This tool has no tier, so it needs a person.")
+        return await call_next(ctx)
+
+    return gate
+
+
 # --- ASGI wrappers ---------------------------------------------------------------------
 async def _plain(send: Send, status: int, body: Mapping[str, Any]) -> None:
     data = json.dumps(dict(body)).encode()
@@ -1010,8 +1064,15 @@ class AccessMiddleware:
                 caller = self.verifier.caller(claims, self.automation_tiers)
             except AccessDenied as exc:
                 client = scope.get("client") or ("?", 0)
+                # The address and the reason go before anything the client chose (the key id that can end
+                # the reason, the method, the path): a redaction rule that matches from one client value
+                # to the next (a PEM BEGIN and END line, an open quote) replaces all that is between them.
                 log.warning(
-                    "Denied %s %s from %s: %s", _clip(scope.get("method")), _clip(scope["path"]), client[0], _clip(exc)
+                    "Denied request from %s: %s: %s %s",
+                    client[0],
+                    _clip(exc),
+                    _clip(scope.get("method")),
+                    _clip(scope["path"]),
                 )
                 await _plain(send, 403, {"error": "forbidden"})
                 return
@@ -1092,10 +1153,12 @@ def build_app(
     *,
     health_check: HealthChecker | None = None,
 ) -> ASGIApp:
-    """The ASGI app: the SDK's Streamable HTTP app, wrapped in the Access check."""
+    """The ASGI app: the SDK's Streamable HTTP app, wrapped in the Access check, with the check on what
+    automated callers may use beyond ``@tier`` added to ``mcp``."""
     cfg.check()
     if verifier is None and cfg.access is not None:
         verifier = AccessVerifier(cfg.access)
+    mcp.middleware.append(_automation_gate(mcp))
     app = mcp.streamable_http_app(
         streamable_http_path=cfg.path, transport_security=transport_security(cfg), host=cfg.bind
     )
