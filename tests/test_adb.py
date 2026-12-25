@@ -134,17 +134,17 @@ def test_missing_uptime_reports_the_snapshot():
 
 
 # --- Bluetooth remotes ------------------------------------------------------------
-# Built from a real Shield's dumps (2026-10). Four paired devices: an older
+# Built from a real Shield's dumps (2026-10), with made-up addresses. Four paired devices: an older
 # Shield remote (allowed as input, not connected since boot), earbuds (not an
 # input device), a Shield remote, and the Harmony hub ("Harmony Keyboard").
-HARMONY, NVIDIA = "00:04:20:FB:44:6B", "48:B0:2D:6B:7D:C5"
+HARMONY, NVIDIA = "00:00:5E:00:53:01", "00:00:5E:00:53:02"
 BONDED = """\
 AdapterProperties
   Bonded devices:
-    00:04:4B:F2:89:3A [  LE  ] NVIDIA SHIELD Remote
-    74:5C:4B:C4:FC:32 [BR/EDR] Jabra Elite Active 65t
-    48:B0:2D:6B:7D:C5 [  LE  ] NVIDIA SHIELD Remote
-    00:04:20:FB:44:6B [BR/EDR] Harmony Keyboard
+    00:00:5E:00:53:03 [  LE  ] NVIDIA SHIELD Remote
+    00:00:5E:00:53:04 [BR/EDR] Jabra Elite Active 65t
+    00:00:5E:00:53:02 [  LE  ] NVIDIA SHIELD Remote
+    00:00:5E:00:53:01 [BR/EDR] Harmony Keyboard
 mSnoopLogSettingAtEnable = empty
 """
 METADATA = """\
@@ -152,10 +152,10 @@ BluetoothDatabase:
   Metadata Changes:
 
 Metadata:
-    00:04:20:FB:44:6B {profile connection policy(A2DP=-1|HEADSET=-1|HID_HOST=100|PAN=-1), optional codec(support=-1)}
-    48:B0:2D:6B:7D:C5 {profile connection policy(A2DP=-1|HEADSET=-1|HID_HOST=100|PAN=-1), optional codec(support=-1)}
-    74:5C:4B:C4:FC:32 {profile connection policy(A2DP=100|HEADSET=-1|HID_HOST=-1|PAN=-1), optional codec(support=-1)}
-    00:04:4B:F2:89:3A {profile connection policy(A2DP=-1|HEADSET=-1|HID_HOST=100|PAN=-1), optional codec(support=-1)}
+    00:00:5E:00:53:01 {profile connection policy(A2DP=-1|HEADSET=-1|HID_HOST=100|PAN=-1), optional codec(support=-1)}
+    00:00:5E:00:53:02 {profile connection policy(A2DP=-1|HEADSET=-1|HID_HOST=100|PAN=-1), optional codec(support=-1)}
+    00:00:5E:00:53:04 {profile connection policy(A2DP=100|HEADSET=-1|HID_HOST=-1|PAN=-1), optional codec(support=-1)}
+    00:00:5E:00:53:03 {profile connection policy(A2DP=-1|HEADSET=-1|HID_HOST=100|PAN=-1), optional codec(support=-1)}
 """
 INPUT_DEVICE = """\
     {n}: {name}
@@ -195,7 +195,7 @@ def states(text: str) -> dict[str, str]:
 
 def test_parse_remotes_lists_paired_input_devices_in_order():
     assert parse_remotes(remotes_dump()) == [
-        {"name": "NVIDIA SHIELD Remote", "address": "00:04:4B:F2:89:3A", "state": "disconnected"},
+        {"name": "NVIDIA SHIELD Remote", "address": "00:00:5E:00:53:03", "state": "disconnected"},
         {"name": "NVIDIA SHIELD Remote", "address": NVIDIA, "state": "stuck"},
         {"name": "Harmony Keyboard", "address": HARMONY, "state": "working"},
     ]  # no earbuds: HID_HOST=-1
@@ -464,7 +464,7 @@ async def test_reboot_names_a_remote_that_hasnt_reconnected(adb_settings):
     device.outputs[REMOTES_COMMAND] = [remotes_dump(nvidia="working"), remotes_dump(harmony="absent", nvidia="working")]
     result, watched = await reboot(adb_settings, device)
     assert result["back_after_s"] == adb.POLL_S * 6  # grace, 2 refused, 1 still booting, booted
-    assert states_of(result) == {"00:04:4B:F2:89:3A": "disconnected", NVIDIA: "working", HARMONY: "disconnected"}
+    assert states_of(result) == {"00:00:5E:00:53:03": "disconnected", NVIDIA: "working", HARMONY: "disconnected"}
     assert result["advice"].startswith("Harmony Keyboard worked before the reboot and hasn't reconnected yet.")
     assert watched == adb.REMOTES_SETTLE_S  # no waiting for it: it reconnects only when used
 
