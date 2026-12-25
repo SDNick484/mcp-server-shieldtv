@@ -48,10 +48,10 @@ ASSUMPTIONS: tuple[Assumption, ...] = (
         "S-REMOTE-HANDSHAKE",
         "Remote session (TLS, port 6466): the Shield sends remote_configure and remote_set_active, then "
         "remote_start (power), volume and the foreground app, then pushes changes and pings.",
-        "androidtvremote2's remote.py; get_status worked on the owner's Shield",
+        "androidtvremote2's remote.py; shield_get_status worked on the owner's Shield",
         "high",
         "hardware-verified",
-        "get_status showed power, app and volume on the owner's Shield, 2026-10",
+        "shield_get_status showed power, app and volume on the owner's Shield, 2026-10",
     ),
     Assumption(
         "S-TLS-REJECT",
@@ -113,7 +113,7 @@ ASSUMPTIONS: tuple[Assumption, ...] = (
         "observed on the owner's Shield",
         "high",
         "hardware-verified",
-        "remote service 7.00, 2026-10; why launch_app confirms the foreground app",
+        "remote service 7.00, 2026-10; why shield_launch_app confirms the foreground app",
     ),
     Assumption(
         "S-LINK-UNHANDLED",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
@@ -30,3 +31,18 @@ async def test_documented_commands_name_real_tools(doc):
 @pytest.mark.anyio
 async def test_readme_table_lists_every_tool():
     assert set(TABLE_ROW.findall((ROOT / "README.md").read_text())) == await tool_names()
+
+
+def test_source_strings_use_the_full_tool_names():
+    # The model reads these: errors, warnings, tool descriptions, and resource titles.
+    short = re.compile(
+        r"(?<![\w.])(?:get_status|get_now_playing|get_remotes|list_apps|launch_app|send_key|set_power|reboot_shield)\b"
+    )
+    found = [
+        f"{path.name}:{node.lineno}: {match[0]}"
+        for path in sorted((ROOT / "src").rglob("*.py"))
+        for node in ast.walk(ast.parse(path.read_text()))
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        for match in short.finditer(node.value)
+    ]
+    assert not found

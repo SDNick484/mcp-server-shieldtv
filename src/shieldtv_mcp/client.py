@@ -3,7 +3,7 @@
 Unlike an eISCP receiver, where each command can open its own socket, the
 Android TV Remote protocol keeps one TLS connection open and *pushes* state
 (power, foreground app, volume) over it. So this class owns that connection
-for the life of the server and keeps the latest values for ``get_status``.
+for the life of the server and keeps the latest values for ``shield_get_status``.
 
 What can go wrong, and what this class does about it:
 
@@ -13,7 +13,7 @@ What can go wrong, and what this class does about it:
     library waits for the Shield's "remote started" message without a limit.
   - The connection drops later: the library's ``keep_reconnecting`` takes
     over (seen reconnecting within ~0.1s on a real Shield). While it is down,
-    get_status still shows the last values, marked ``stale`` with ``as_of``.
+    shield_get_status still shows the last values, marked ``stale`` with ``as_of``.
   - The Shield moved to another address (DHCP): after ``rediscover_after``
     seconds unreachable, the watchdog looks for it by mDNS and recognizes it
     by its certificate, whose fingerprint ``pair`` saved. Only the same
@@ -78,9 +78,9 @@ class ShieldError(ToolError):
     """
 
 
-# --- get_status's shape -----------------------------------------------------
+# --- shield_get_status's shape -----------------------------------------------------
 # Returning TypedDicts (rather than dict[str, Any]) makes the MCP SDK publish an
-# outputSchema for get_status, so clients know the fields without guessing.
+# outputSchema for shield_get_status, so clients know the fields without guessing.
 # They come from typing_extensions: on Python 3.11, Pydantic rejects
 # typing.TypedDict, and the SDK then silently drops the schema.
 class Volume(TypedDict):
@@ -460,7 +460,7 @@ class ShieldClient:
             state = {True: "on", False: "standby", None: "unknown"}[self.is_on]
             raise ShieldError(
                 f"Sent {'WAKEUP' if on else 'SLEEP'}, but the Shield didn't report the change within "
-                f"{self.power_timeout:.0f}s (it still reports {state}). Check get_status before retrying."
+                f"{self.power_timeout:.0f}s (it still reports {state}). Check shield_get_status before retrying."
             )
 
     async def launch(self, app: App) -> str:
@@ -497,7 +497,9 @@ class ShieldClient:
             assert self.current_app is not None
             return self.current_app
         asleep = (
-            " The Shield is in standby, which may be why: wake it with set_power first." if self.is_on is False else ""
+            " The Shield is in standby, which may be why: wake it with shield_set_power first."
+            if self.is_on is False
+            else ""
         )
         raise ShieldError(
             f"The Shield accepted {app.target}, but the foreground app didn't change within "
