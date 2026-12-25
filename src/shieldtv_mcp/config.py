@@ -65,14 +65,14 @@ VOLUME_UP_WINDOW = 300.0
 
 @dataclass(frozen=True)
 class App:
-    """What launch_app sends, and how to recognize the app once it is open.
+    """What shield_launch_app sends, and how to recognize the app once it is open.
 
     target  - a deep link (https, or an app's own scheme such as ``spotify:``),
               or a bare package name. The library turns a bare package into
               ``market://launch?id=<package>``, which the Shield (remote
               service 7.x) rejects, so links are the default.
     package - the Android package that should reach the foreground. Used to
-              confirm a launch worked and to name the app in get_status.
+              confirm a launch worked and to name the app in shield_get_status.
               None means "unknown": any change of foreground app counts.
     """
 
@@ -157,7 +157,7 @@ class Settings:
         return self.apps.get(name.strip().lower())
 
     def app_name_for(self, package: str | None) -> str | None:
-        """Reverse lookup so get_status can say 'netflix' instead of a package."""
+        """Reverse lookup so shield_get_status can say 'netflix' instead of a package."""
         if not package:
             return None
         for friendly, app in self.apps.items():

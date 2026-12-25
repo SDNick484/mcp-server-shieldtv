@@ -200,7 +200,7 @@ async def shield_reboot() -> RebootResult:
 @mcp.tool(title="List launchable apps", annotations=READ_ONLY)
 @tier("read")
 def shield_list_apps() -> dict[str, str]:
-    """List the app names launch_app accepts (friendly name -> the link it opens).
+    """List the app names shield_launch_app accepts (friendly name -> the link it opens).
 
     <use_case>
     Discover valid app names for use with `shield_launch_app`.
@@ -325,10 +325,12 @@ trim_tools(mcp)
 # opposed to tools the model calls. They carry reference data that is useful
 # up front and costs nothing to read: no command goes to the Shield.
 #
-#   shieldtv://apps   the apps launch_app accepts: link, package, and where the entry comes from
-#   shieldtv://keys   the keys send_key accepts, and the ones deliberately left out
+#   shieldtv://apps   the apps shield_launch_app accepts: link, package, and where the entry comes from
+#   shieldtv://keys   the keys shield_send_key accepts, and the ones deliberately left out
 # ---------------------------------------------------------------------------
-@mcp.resource("shieldtv://apps", name="apps", title="Apps launch_app can open, and how", mime_type="application/json")
+@mcp.resource(
+    "shieldtv://apps", name="apps", title="Apps shield_launch_app can open, and how", mime_type="application/json"
+)
 def apps_resource() -> str:
     settings = client().settings
     return json.dumps(
@@ -346,13 +348,13 @@ def apps_resource() -> str:
     )
 
 
-@mcp.resource("shieldtv://keys", name="keys", title="Keys send_key can press", mime_type="application/json")
+@mcp.resource("shieldtv://keys", name="keys", title="Keys shield_send_key can press", mime_type="application/json")
 def keys_resource() -> str:
     return json.dumps(
         {
             "allowed": sorted(ALLOWED_KEYS),
             "left_out": {
-                "POWER": "a toggle with ambiguous state; set_power uses WAKEUP/SLEEP",
+                "POWER": "a toggle with ambiguous state; shield_set_power uses WAKEUP/SLEEP",
                 "SEARCH": "starts a voice session",
                 "SETTINGS": "opens system settings",
                 "MUTE": "Android's microphone mute (VOLUME_MUTE mutes the sound)",

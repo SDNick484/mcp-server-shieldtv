@@ -544,7 +544,7 @@ $ mcp-server-shieldtv call shield_launch_app app=hulu
 Error executing tool shield_launch_app: The Shield accepted https://www.hulu.com/welcome, but the
 foreground app didn't change within 10s (still com.netflix.ninja). The app may not be
 installed, or no installed app handles that link; the TV may be showing an error. The Shield
-is in standby, which may be why: wake it with set_power first.
+is in standby, which may be why: wake it with shield_set_power first.
 ```
 
 (Lines wrapped, some fields elided with `...`.) What the simulator does and where each behavior

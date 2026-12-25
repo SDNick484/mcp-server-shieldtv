@@ -197,7 +197,7 @@ STUCK_ADVICE = (
     "{names} {verb} connected over Bluetooth but {has} no input device, so {pronoun} buttons do nothing "
     "(a known glitch after the Shield reboots). Make each one reconnect: for a Logitech Harmony hub, "
     "press Off and start the activity again (verified). For other remotes, power-cycle the remote, "
-    "e.g. remove its batteries for a few seconds (unverified). Then call get_remotes to check."
+    "e.g. remove its batteries for a few seconds (unverified). Then call shield_get_remotes to check."
 )
 
 
@@ -298,7 +298,7 @@ def remotes_report(remotes: list[Remote], missing: list[Remote] | None = None) -
         advice.append(
             f"{' and '.join(r['name'] for r in missing)} worked before the reboot and "
             f"{'haven' if many else 'hasn'}'t reconnected yet. A Harmony hub reconnects when a button is next "
-            "pressed (seen on a real Shield). If the remote then does nothing, call get_remotes: it spots a "
+            "pressed (seen on a real Shield). If the remote then does nothing, call shield_get_remotes: it spots a "
             "stuck remote and says how to fix it."
         )
     return {"remotes": remotes, "advice": " ".join(advice) or None}
