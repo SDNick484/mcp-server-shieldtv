@@ -70,7 +70,7 @@ A firewall, a guest network, or a separate IoT VLAN between the two will show up
 
 ```sh
 mcp-server-shieldtv discover            # optional: list Android TV devices via mDNS
-mcp-server-shieldtv pair                # finds the Shield, or: pair --host 192.168.1.50
+mcp-server-shieldtv pair                # finds the Shield, or: pair --host 192.0.2.50
 ```
 
 A code appears on the TV; type it into the terminal. A typo, a rejected code or Cancel on
@@ -88,7 +88,7 @@ mcp-server-shieldtv doctor
 ```
 
 ```
-Shield 192.168.1.50
+Shield 192.0.2.50
    ok config    paired with SHIELD Android TV (MAC xx:xx:xx:xx:B2:C3) at x.x.x.50; credentials load and are private
    ok tcp       ports 6466 and 6467 accept connections
    ok identity  SHIELD Android TV, MAC xx:xx:xx:xx:B2:C3
@@ -260,7 +260,7 @@ again, and anyone who can read it can control the Shield. The server listens on 
 [HTTP and Cloudflare Access](#http-and-cloudflare-access). CI builds the image and checks that it runs as non-root
 and that `serve --http` answers `/healthz` (`deploy/docker/smoke-test.sh`).
 To point it at a particular Shield without editing `config.json`, pass the host as an
-environment variable: `claude mcp add shieldtv -e SHIELDTV_HOST=192.168.1.50 -- ...`.
+environment variable: `claude mcp add shieldtv -e SHIELDTV_HOST=192.0.2.50 -- ...`.
 That Shield must already be paired with the same credentials (`pair --host <ip>` once per
 Shield; note that `pair` also saves its host as the default in `config.json`).
 
@@ -396,7 +396,7 @@ Edit `~/.config/mcp-server-shieldtv/config.json`:
 
 ```json
 {
-  "host": "192.168.1.50",
+  "host": "192.0.2.50",
   "apps": {
     "crunchyroll": { "link": "https://www.crunchyroll.com", "package": "com.crunchyroll.crunchyroid" },
     "example": "https://example.com/tv"

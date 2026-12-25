@@ -22,8 +22,8 @@ def test_serve_is_the_default(argv, cmd, http):
 
 
 def test_other_commands_parse_as_before():
-    args = cli.build_parser().parse_args(cli.normalize(["pair", "--host", "192.168.1.50"]))
-    assert (args.cmd, args.host) == ("pair", "192.168.1.50")
+    args = cli.build_parser().parse_args(cli.normalize(["pair", "--host", "192.0.2.50"]))
+    assert (args.cmd, args.host) == ("pair", "192.0.2.50")
     args = cli.build_parser().parse_args(cli.normalize(["discover", "--timeout", "2", "--debug"]))
     assert (args.cmd, args.timeout, args.debug) == ("discover", 2.0, True)
 
