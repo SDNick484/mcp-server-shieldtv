@@ -31,6 +31,12 @@ Why it works the way it does:
   one GitHub API call.
 - Everything is fetched before anything is written, and the lock is written
   last, so a network failure halfway leaves the repo as it was.
+- A download that fails in a way that passes by itself (HTTP 500, 502, 503, or 504, a timeout, a
+  dropped connection) is tried up to 4 times, because one such answer from GitHub used to fail a
+  whole `--check`. The waits grow and are partly random, since the CI jobs of several repos can start
+  together. What failed attempts and waits cost is limited over the whole run, so a real outage still
+  fails within minutes. Any other answer fails at once: a 404 means the commit or file is gone, and
+  the rate limit behind a 403 or 429 lasts longer than this script should wait.
 - Standard library only (tomllib needs Python 3.11), so it runs before
   `pip install` and needs nothing in CI but a Python.
 - GITHUB_TOKEN (or GH_TOKEN), if set, is sent to api.github.com only, to raise
@@ -64,12 +70,16 @@ import argparse
 import ast
 import contextlib
 import difflib
+import http.client
 import json
 import os
+import random
 import re
 import shutil
+import ssl
 import subprocess
 import sys
+import time
 import tomllib
 import unicodedata
 import urllib.error
@@ -92,6 +102,10 @@ FORMAT = 2
 DEFAULT_REPO = "SDNick484/mcp-server-shared"
 TOKEN_HOSTS = ("api.github.com",)  # see the docstring for why raw.githubusercontent.com isn't here
 TIMEOUT = 30.0
+ATTEMPTS = 4  # for one URL
+RETRY_STATUS = (500, 502, 503, 504)
+FIRST_WAIT = 2.0  # seconds before the second attempt; each later wait is twice as long
+RETRY_LIMIT = 120.0  # seconds that failed attempts and waits may take over a whole run
 DIFF_LINES = 40  # per file, in --check output
 
 _SHA = re.compile(r"[0-9a-f]{40}")
@@ -225,24 +239,59 @@ def _github_token() -> str | None:
     return _GH_CLI_TOKEN if isinstance(_GH_CLI_TOKEN, str) else None
 
 
+_retry_seconds = 0.0  # what failed attempts and waits have taken so far, in this run
+
+
+def _wait(seconds: float) -> None:
+    """Every wait goes through this. Tests replace it."""
+    time.sleep(seconds)
+
+
+def _passes_by_itself(exc: Exception) -> bool:
+    """Whether another attempt may well succeed. Not for a bad certificate or an unknown host, say."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in RETRY_STATUS
+    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    dropped = (TimeoutError, ConnectionError, http.client.IncompleteRead, ssl.SSLEOFError)
+    return isinstance(reason, dropped)
+
+
 def _get(url: str, accept: str | None = None) -> bytes:
-    """GET a URL; HTTPS_PROXY and SSL_CERT_FILE are honored the usual urllib way."""
+    """GET a URL; HTTPS_PROXY and SSL_CERT_FILE are honored the usual urllib way.
+
+    Tried again after a failure that passes by itself; see the module's docstring.
+    """
+    global _retry_seconds
     request = urllib.request.Request(url, headers={"User-Agent": "sync_shared.py"})
     if accept:
         request.add_header("Accept", accept)
     token = _github_token()
     if token and urllib.parse.urlsplit(url).hostname in TOKEN_HOSTS:
         request.add_header("Authorization", f"Bearer {token}")
-    try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
-            body: bytes = response.read()
-            return body
-    except urllib.error.HTTPError as exc:
-        hint = " (rate limited? set GITHUB_TOKEN)" if exc.code in (403, 429) else ""
-        raise SyncError(f"GET {url}: HTTP {exc.code} {exc.reason}{hint}") from None
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        reason = getattr(exc, "reason", exc)
-        raise SyncError(f"GET {url}: {reason}") from None
+    attempt = 1
+    while True:
+        began = time.monotonic()
+        try:
+            with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+                body: bytes = response.read()
+                return body
+        except (OSError, http.client.HTTPException) as exc:  # URLError and HTTPError are OSErrors
+            if isinstance(exc, urllib.error.HTTPError):
+                hint = " (rate limited? set GITHUB_TOKEN)" if exc.code in (403, 429) else ""
+                problem = f"GET {url}: HTTP {exc.code} {exc.reason}{hint}"
+                exc.close()
+            else:
+                problem = f"GET {url}: {getattr(exc, 'reason', exc)}"
+            again = _passes_by_itself(exc)
+        _retry_seconds += time.monotonic() - began
+        wait = FIRST_WAIT * 2 ** (attempt - 1) * random.uniform(0.5, 1.5)
+        if not again or attempt == ATTEMPTS or _retry_seconds + wait > RETRY_LIMIT:
+            made = f" (after {attempt} attempt{'' if attempt == 1 else 's'})" if again or attempt > 1 else ""
+            raise SyncError(problem + made)
+        print(f"sync_shared.py: {problem}; trying again in {wait:.0f} seconds", file=sys.stderr)
+        _retry_seconds += wait
+        _wait(wait)
+        attempt += 1
 
 
 def resolve_main(repo: str) -> str:
