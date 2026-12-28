@@ -19,6 +19,7 @@
 
 ### Changed
 
+- The minimum `mcp` is now 2.4 (was 2.3), the release the tests run on, so an upgrade of an existing install moves to it.
 - The Alpine service starts the server with `python -m shieldtv_mcp` from the venv beside `run.sh`, and uses `/opt/mcp-server-shieldtv/current` when it exists (release mode). A plain `install.sh` install behaves as before.
 - **Behavior change:** a Cloudflare Access service token now gets 403 unless its client ID is in `MCP_ALLOWED_SERVICE_TOKENS`, and an admitted token gets only the tiers in `MCP_AUTOMATION_TIERS` (default `read,power-off`). People's logins are unaffected, except that `shield_reboot` now asks first.
 
