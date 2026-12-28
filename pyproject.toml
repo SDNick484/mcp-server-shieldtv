@@ -24,7 +24,7 @@ classifiers = [
     "Topic :: Home Automation",
 ]
 dependencies = [
-    "mcp>=2.3,<3",
+    "mcp>=2.4,<3",
     "androidtvremote2>=0.3.3",
     "zeroconf>=0.149.16",
     "typing_extensions>=4.7",
