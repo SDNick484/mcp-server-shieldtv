@@ -25,30 +25,31 @@ arguments, an unreadable lock, the network).
 
 Why it works the way it does:
 - Files are fetched by commit SHA, never by branch name. A SHA names one
-  immutable snapshot, so every file in a sync comes from the same commit, and
-  raw.githubusercontent.com's caching of branch URLs (minutes) can't hand back
-  a stale file. `--update` and `--latest` resolve `main` to a SHA first, with
-  one GitHub API call.
+  immutable snapshot, so every file in a sync comes from the same commit and
+  no cache can hand back a stale one. `--update` and `--latest` resolve `main`
+  to a SHA first, with one GitHub API call.
+- The commit is downloaded once, as GitHub's .tar.gz of it, and read in memory: nothing is unpacked
+  to disk. Asking raw.githubusercontent.com for each file meant about twenty requests per run, and
+  in a bad spell one of them could get an HTTP 503 on every attempt and fail a `--check`.
 - Everything is fetched before anything is written, and the lock is written
   last, so a network failure halfway leaves the repo as it was.
 - A download that fails in a way that passes by itself (HTTP 500, 502, 503, or 504, a timeout, a
-  dropped connection) is tried up to 4 times, because one such answer from GitHub used to fail a
-  whole `--check`. The waits grow and are partly random, since the CI jobs of several repos can start
-  together. What failed attempts and waits cost is limited over the whole run, so a real outage still
-  fails within minutes. Any other answer fails at once: a 404 means the commit or file is gone, and
-  the rate limit behind a 403 or 429 lasts longer than this script should wait.
+  dropped connection) is tried up to 4 times. The waits grow and are partly random, since the CI jobs
+  of several repos can start together. What failed attempts and waits cost is limited over the whole
+  run, so a real outage still fails within minutes. Any other answer fails at once: a 404 means the
+  commit is gone, and the rate limit behind a 403 or 429 lasts longer than this script should wait.
 - Standard library only (tomllib needs Python 3.11), so it runs before
   `pip install` and needs nothing in CI but a Python.
 - GITHUB_TOKEN (or GH_TOKEN), if set, is sent to api.github.com only, to raise
   its rate limit (60 an hour anonymously, per IP: shared CI runners can use
-  that up). Raw files are fetched anonymously because raw.githubusercontent.com
-  answers 404 to a token that can't see the repo, even a public one, and a
-  workflow's own token is scoped to its own repo, not to mcp-server-shared.
+  that up). The archive is fetched anonymously, straight from codeload.github.com:
+  it needs no token for a public repo and doesn't count against the API's limit,
+  while the API's own archive endpoint only redirects there.
 - Files are written atomically (to a temporary file beside the target, then renamed), so an
   interrupted run can't leave a truncated module behind; `--check` would catch one, but only
   on the next run.
 - The locked commit should be one `main` has pointed at. A PR branch's head is squash-merged
-  as a different SHA and then deleted; raw.githubusercontent.com keeps serving the old one
+  as a different SHA and then deleted; GitHub keeps serving the old one
   for a while, so a lock pointing at it looks fine until GitHub garbage-collects it. `--check`
   (and a plain sync) asks the API whether the lock is on main's history and warns if not;
   that check is advisory and never fails the run (the API may be rate limited or offline).
@@ -71,6 +72,7 @@ import ast
 import contextlib
 import difflib
 import http.client
+import io
 import json
 import os
 import random
@@ -79,13 +81,15 @@ import shutil
 import ssl
 import subprocess
 import sys
+import tarfile
 import time
 import tomllib
 import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+import zlib
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
@@ -100,7 +104,7 @@ SHARED_MARKER = "Shared by the sibling servers"
 # script first instead (see wanted_files).
 FORMAT = 2
 DEFAULT_REPO = "SDNick484/mcp-server-shared"
-TOKEN_HOSTS = ("api.github.com",)  # see the docstring for why raw.githubusercontent.com isn't here
+TOKEN_HOSTS = ("api.github.com",)  # see the docstring for why codeload.github.com isn't here
 TIMEOUT = 30.0
 ATTEMPTS = 4  # for one URL
 RETRY_STATUS = (500, 502, 503, 504)
@@ -144,7 +148,7 @@ class Lock:
 
     def validate(self) -> Lock:
         # The regex allows "." and "-" (real repo names have them), but a segment that *is* "." or ".."
-        # would turn the raw.githubusercontent.com URL into a path walk; refuse it here.
+        # would turn the download URL into a path walk; refuse it here.
         if not _REPO.fullmatch(self.repo) or any(part in (".", "..") for part in self.repo.split("/")):
             raise SyncError(f"{LOCK}: repo must look like owner/name (got {self.repo!r})")
         if not _SHA.fullmatch(self.commit):
@@ -368,12 +372,24 @@ def _warn_if_lock_is_off_main(lock: Lock) -> None:
         print(f"sync_shared.py: warning: {reason}", file=sys.stderr)
 
 
+def _unpack(archive: bytes) -> dict[str, bytes]:
+    """The regular files in GitHub's .tar.gz of a commit, by path in the repo. Links are left out, not followed."""
+    files: dict[str, bytes] = {}
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+        for member in tar:
+            content = tar.extractfile(member) if member.isfile() else None
+            if content:
+                files[member.name.partition("/")[2]] = content.read()  # without the leading <repo>-<sha>/
+    return files
+
+
 @dataclass
 class GitHub:
     repo: str
     commit: str
     why: str  # "locked" or "main"
     version: str | None = None  # the lock's version, for the label
+    _files: dict[str, bytes] | None = field(default=None, init=False, repr=False)  # once downloaded
 
     @property
     def label(self) -> str:
@@ -381,7 +397,15 @@ class GitHub:
         return f"{self.repo.split('/')[-1]} at {self.commit[:7]}{version} ({self.why})"
 
     def read(self, path: str) -> bytes:
-        return _get(f"https://raw.githubusercontent.com/{self.repo}/{self.commit}/{path}")
+        if self._files is None:
+            url = f"https://codeload.github.com/{self.repo}/tar.gz/{self.commit}"
+            try:
+                self._files = _unpack(_get(url))
+            except (tarfile.TarError, zlib.error, EOFError, OSError) as exc:
+                raise SyncError(f"GET {url}: not a readable .tar.gz archive ({exc})") from None
+        if path not in self._files:
+            raise SyncError(f"{path} is not a file in {self.label}")
+        return self._files[path]
 
 
 @dataclass
